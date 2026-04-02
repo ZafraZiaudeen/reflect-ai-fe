@@ -1,3 +1,4 @@
+import { useUser } from '@clerk/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../app/hooks'
@@ -20,7 +21,17 @@ type VoiceStatus = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking'
 
 interface TranscriptEntry {
   speaker: 'user' | 'mirror'
+  partnerRole: string
+  partnerName: string
   text: string
+  timestamp: Date
+}
+
+interface InterventionAlert {
+  id: string
+  severity: 'watch' | 'firm' | 'red'
+  reason: string
+  line: string
   timestamp: Date
 }
 
@@ -66,17 +77,38 @@ function downsample(buffer: Float32Array, sourceSampleRate: number, targetSample
 }
 
 
+const getEscalationInfo = (level: number): { label: string; colorClass: string } => {
+  if (level >= 75) return { label: 'Expert Mode', colorClass: 'escalation-red' }
+  if (level >= 50) return { label: 'Direct', colorClass: 'escalation-yellow' }
+  if (level >= 30) return { label: 'Observing', colorClass: 'escalation-warm' }
+  return { label: 'Social Niceties', colorClass: 'escalation-green' }
+}
+
+
 export function SessionRoom({ session }: SessionRoomProps) {
   const navigate = useNavigate()
   const dispatch = useAppDispatch()
+  const { user } = useUser()
   const transcriptDrawerOpen = useAppSelector((state) => state.session.transcriptDrawerOpen)
   const [completeSession, { isLoading: isCompleting }] = useCompleteSessionMutation()
 
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
   const [liveTranscripts, setLiveTranscripts] = useState<TranscriptEntry[]>([])
   const [interimText, setInterimText] = useState<string>('')
+  const [interimSpeaker, setInterimSpeaker] = useState<string>('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [micEnabled, setMicEnabled] = useState(false)
+  const [myPartnerName, setMyPartnerName] = useState<string>('')
+  const [myPartnerRole, setMyPartnerRole] = useState<string>('')
+  const [connectedPartners, setConnectedPartners] = useState<Array<{ role: string; name: string }>>([])
+
+  // Real-time honesty & escalation
+  const [honestyScore, setHonestyScore] = useState<number>(
+    session.report?.honestyScore ?? session.metrics.honestyScore ?? 72,
+  )
+  const [escalationLevel, setEscalationLevel] = useState<number>(25)
+  const [detectedPatterns, setDetectedPatterns] = useState<string[]>([])
+  const [interventionAlert, setInterventionAlert] = useState<InterventionAlert | null>(null)
 
   const wsRef = useRef<WebSocket | null>(null)
   const audioContextRef = useRef<AudioContext | null>(null)
@@ -89,9 +121,10 @@ export function SessionRoom({ session }: SessionRoomProps) {
   const sessionActiveRef = useRef(false)
 
   const latestIntervention = session.interventions.at(-1) ?? null
-  const honestyScore = session.report?.honestyScore ?? Math.max(35, 85 - session.interventions.length * 8)
   const canOpenRoom = session.status !== 'completed'
   const sessionPulseText = `${session.metrics.interventionCount} interventions, ${session.metrics.localTranscriptCount} captured partner turns.`
+
+  const escalationInfo = getEscalationInfo(escalationLevel)
 
   useEffect(() => {
     if (latestIntervention?.id) {
@@ -102,6 +135,13 @@ export function SessionRoom({ session }: SessionRoomProps) {
   useEffect(() => {
     dispatch(setRoomStatus(roomStatusFromVoiceStatus(voiceStatus)))
   }, [dispatch, voiceStatus])
+
+  // Auto-dismiss intervention alert after 8 seconds
+  useEffect(() => {
+    if (!interventionAlert) return
+    const timer = setTimeout(() => setInterventionAlert(null), 8000)
+    return () => clearTimeout(timer)
+  }, [interventionAlert])
 
   // Cleanup on unmount
   useEffect(() => {
@@ -133,7 +173,6 @@ export function SessionRoom({ session }: SessionRoomProps) {
     const mp3Buffer = audioQueueRef.current.shift()!
 
     try {
-      // Copy the buffer because decodeAudioData detaches the source
       const copy = mp3Buffer.slice(0)
       const audioBuffer = await audioContextRef.current.decodeAudioData(copy)
       const source = audioContextRef.current.createBufferSource()
@@ -200,17 +239,26 @@ export function SessionRoom({ session }: SessionRoomProps) {
           type: string
           text?: string
           speaker?: string
+          partnerRole?: string
+          partnerName?: string
           isFinal?: boolean
           speechFinal?: boolean
           status?: string
           message?: string
           sessionId?: string
-          partnerName?: string
+          honestyScore?: number
+          escalationLevel?: number
+          detectedPatterns?: string[]
+          intervention?: InterventionAlert
         }
 
         switch (msg.type) {
           case 'connected':
             setVoiceStatus('listening')
+            if (msg.partnerName) setMyPartnerName(msg.partnerName)
+            if (msg.partnerRole) setMyPartnerRole(msg.partnerRole)
+            if (typeof msg.honestyScore === 'number') setHonestyScore(msg.honestyScore)
+            if (typeof msg.escalationLevel === 'number') setEscalationLevel(msg.escalationLevel)
             break
 
           case 'status':
@@ -223,17 +271,63 @@ export function SessionRoom({ session }: SessionRoomProps) {
               if (msg.isFinal && msg.text) {
                 setLiveTranscripts((prev) => [
                   ...prev,
-                  { speaker: 'user', text: msg.text!, timestamp: new Date() },
+                  {
+                    speaker: 'user',
+                    partnerRole: msg.partnerRole || 'partner_a',
+                    partnerName: msg.partnerName || 'Partner',
+                    text: msg.text!,
+                    timestamp: new Date(),
+                  },
                 ])
                 setInterimText('')
+                setInterimSpeaker('')
               } else if (msg.text) {
                 setInterimText(msg.text)
+                setInterimSpeaker(msg.partnerName || '')
               }
             } else if (msg.speaker === 'mirror' && msg.isFinal && msg.text) {
               setLiveTranscripts((prev) => [
                 ...prev,
-                { speaker: 'mirror', text: msg.text!, timestamp: new Date() },
+                {
+                  speaker: 'mirror',
+                  partnerRole: 'mirror',
+                  partnerName: 'Mirror',
+                  text: msg.text!,
+                  timestamp: new Date(),
+                },
               ])
+            }
+            break
+
+          case 'honesty_update':
+            if (typeof msg.honestyScore === 'number') setHonestyScore(msg.honestyScore)
+            if (typeof msg.escalationLevel === 'number') setEscalationLevel(msg.escalationLevel)
+            if (msg.detectedPatterns) setDetectedPatterns(msg.detectedPatterns)
+            break
+
+          case 'intervention':
+            if (msg.intervention) {
+              setInterventionAlert({
+                ...msg.intervention,
+                timestamp: new Date(),
+              })
+            }
+            break
+
+          case 'partner_joined':
+            if (msg.partnerName && msg.partnerRole) {
+              setConnectedPartners((prev) => {
+                if (prev.some((p) => p.role === msg.partnerRole)) return prev
+                return [...prev, { role: msg.partnerRole!, name: msg.partnerName! }]
+              })
+            }
+            break
+
+          case 'partner_left':
+            if (msg.partnerRole) {
+              setConnectedPartners((prev) =>
+                prev.filter((p) => p.role !== msg.partnerRole),
+              )
             }
             break
 
@@ -242,7 +336,6 @@ export function SessionRoom({ session }: SessionRoomProps) {
             break
 
           case 'response_end':
-            // Response fully delivered
             break
 
           case 'interrupt':
@@ -318,6 +411,9 @@ export function SessionRoom({ session }: SessionRoomProps) {
     setErrorMessage(null)
     setLiveTranscripts([])
     setInterimText('')
+    setInterimSpeaker('')
+    setDetectedPatterns([])
+    setInterventionAlert(null)
     stopPlayback()
 
     if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
@@ -329,9 +425,11 @@ export function SessionRoom({ session }: SessionRoomProps) {
 
     sessionActiveRef.current = true
 
+    // Build WebSocket URL with userId for partner identification
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const host = window.location.host
-    const wsUrl = `${protocol}//${host}/api/voice?sessionId=${session.id}`
+    const userId = user?.id || ''
+    const wsUrl = `${protocol}//${host}/api/voice?sessionId=${session.id}&userId=${encodeURIComponent(userId)}`
 
     const ws = new WebSocket(wsUrl)
     wsRef.current = ws
@@ -360,7 +458,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
         stopPlayback()
       }
     }
-  }, [canOpenRoom, session.id, handleWsMessage, startMicCapture, stopPlayback])
+  }, [canOpenRoom, session.id, user?.id, handleWsMessage, startMicCapture, stopPlayback])
 
 
   const handleLeaveRoom = useCallback(() => {
@@ -374,15 +472,14 @@ export function SessionRoom({ session }: SessionRoomProps) {
     captureContextRef.current = null
     setMicEnabled(false)
 
-    // Stop playback
     stopPlayback()
 
-    // Close WebSocket
     wsRef.current?.close()
     wsRef.current = null
 
     setVoiceStatus('idle')
     setInterimText('')
+    setInterimSpeaker('')
   }, [stopPlayback])
 
 
@@ -418,7 +515,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
         : 'Open Door'
 
   const joinButtonHint = isConnected
-    ? 'Voice room connected'
+    ? `Connected as ${myPartnerName || 'Partner'}`
     : !canOpenRoom
       ? 'Completed sessions stay read-only'
       : 'Enter the live room'
@@ -430,7 +527,9 @@ export function SessionRoom({ session }: SessionRoomProps) {
         ? 'Mirror is speaking. Click to interrupt.'
         : voiceStatus === 'thinking'
           ? 'Mirror is processing your words...'
-          : 'Mirror is listening. Speak naturally.'
+          : connectedPartners.length > 0
+            ? `Mirror is listening. Both partners are in the room.`
+            : 'Mirror is listening. Speak naturally.'
       : 'Open the room when you are ready. Mirror will greet you and begin the session.'
 
   // Merge persisted transcripts with live ones
@@ -459,12 +558,33 @@ export function SessionRoom({ session }: SessionRoomProps) {
               }`}
             />
             {statusLabel}
+            {isConnected && myPartnerName && (
+              <span className="text-[rgba(213,226,232,0.5)]">
+                — {myPartnerName}
+              </span>
+            )}
           </div>
+
+          {/* Connected partners indicator */}
+          {isConnected && connectedPartners.length > 0 && (
+            <div className="mt-3 flex items-center justify-center gap-2">
+              {connectedPartners.map((p) => (
+                <span
+                  key={p.role}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(213,226,232,0.12)] bg-[rgba(213,226,232,0.06)] px-3 py-1 text-xs text-[rgba(233,239,244,0.7)]"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
+                  {p.name} joined
+                </span>
+              ))}
+            </div>
+          )}
+
           <h2 className="mt-6 text-4xl font-semibold text-white sm:text-5xl">
             One room. One button. Two honest people.
           </h2>
           <p className="mx-auto mt-5 max-w-2xl text-sm leading-8 text-[rgba(233,239,244,0.72)] sm:text-base">
-            Mirror speaks directly to you. Open the door and speak your truth.
+            Mirror speaks directly to both of you. Open the door and speak your truth.
           </p>
 
           <div className="open-door-stage mt-10">
@@ -484,29 +604,78 @@ export function SessionRoom({ session }: SessionRoomProps) {
             </button>
           </div>
 
-          {/* Live transcript bubble */}
+          {/* Intervention alert banner */}
+          {interventionAlert && (
+            <div className={`mt-6 mx-auto max-w-2xl rounded-2xl p-4 text-left border ${
+              interventionAlert.severity === 'red'
+                ? 'border-red-500/30 bg-red-500/10'
+                : interventionAlert.severity === 'firm'
+                  ? 'border-orange-400/30 bg-orange-400/10'
+                  : 'border-yellow-400/30 bg-yellow-400/10'
+            }`}>
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em]">
+                <span className={`h-2 w-2 rounded-full ${
+                  interventionAlert.severity === 'red'
+                    ? 'bg-red-400 animate-pulse'
+                    : interventionAlert.severity === 'firm'
+                      ? 'bg-orange-400'
+                      : 'bg-yellow-400'
+                }`} />
+                <span className={
+                  interventionAlert.severity === 'red'
+                    ? 'text-red-300'
+                    : interventionAlert.severity === 'firm'
+                      ? 'text-orange-300'
+                      : 'text-yellow-300'
+                }>
+                  Intervention — {interventionAlert.severity.toUpperCase()}
+                </span>
+              </div>
+              <p className="mt-2 text-sm text-white font-semibold">{interventionAlert.line}</p>
+              <p className="mt-1 text-xs text-[rgba(233,239,244,0.6)]">{interventionAlert.reason}</p>
+            </div>
+          )}
+
+          {/* Live transcript bubbles */}
           {isConnected && (liveTranscripts.length > 0 || interimText) && (
             <div className="mt-8 mx-auto max-w-2xl space-y-3">
-              {liveTranscripts.slice(-4).map((entry, i) => (
+              {liveTranscripts.slice(-6).map((entry, i) => (
                 <div
                   key={`live-${i}-${entry.timestamp.getTime()}`}
                   className={`rounded-2xl px-5 py-3 text-sm ${
                     entry.speaker === 'mirror'
                       ? 'bg-[rgba(217,143,118,0.15)] text-[rgba(244,247,250,0.9)] text-left'
-                      : 'bg-[rgba(213,226,232,0.1)] text-[rgba(233,239,244,0.8)] text-right'
+                      : entry.partnerRole === 'partner_b'
+                        ? 'bg-[rgba(102,136,165,0.15)] text-[rgba(233,239,244,0.8)] text-left'
+                        : 'bg-[rgba(213,226,232,0.1)] text-[rgba(233,239,244,0.8)] text-right'
                   }`}
                 >
                   <span className="text-xs font-semibold opacity-60 block mb-1">
-                    {entry.speaker === 'mirror' ? 'Mirror' : 'You'}
+                    {entry.partnerName || (entry.speaker === 'mirror' ? 'Mirror' : 'Partner')}
                   </span>
                   {entry.text}
                 </div>
               ))}
               {interimText && (
                 <div className="rounded-2xl bg-[rgba(213,226,232,0.06)] px-5 py-3 text-sm text-[rgba(233,239,244,0.5)] text-right italic">
+                  {interimSpeaker && <span className="text-xs font-semibold opacity-40 block mb-1">{interimSpeaker}</span>}
                   {interimText}...
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Detected patterns (shown when escalation is active) */}
+          {isConnected && detectedPatterns.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {detectedPatterns.map((pattern, i) => (
+                <span
+                  key={`${pattern}-${i}`}
+                  className="rounded-full border border-[rgba(217,143,118,0.25)] bg-[rgba(217,143,118,0.08)] px-3 py-1 text-xs text-[rgba(217,143,118,0.9)]"
+                >
+                  {pattern.replace(/_/g, ' ')}
+                </span>
+              ))}
             </div>
           )}
 
@@ -518,13 +687,49 @@ export function SessionRoom({ session }: SessionRoomProps) {
               </p>
               <p className="mt-3 text-sm leading-7 text-[rgba(233,239,244,0.66)]">{presenceText}</p>
             </div>
+
+            {/* Radical Honesty Meter */}
             <div className="open-door-stat">
-              <p className="section-kicker text-[rgba(213,226,232,0.56)]">Honesty Meter</p>
-              <div className="mt-4 honesty-track">
-                <div className="honesty-fill" style={{ width: `${honestyScore}%` }} />
+              <p className="section-kicker text-[rgba(213,226,232,0.56)]">Radical Honesty Meter</p>
+              <div className="mt-3 flex items-center justify-between text-xs text-[rgba(213,226,232,0.4)]">
+                <span>Social Niceties</span>
+                <span>Radical Truth</span>
               </div>
-              <p className="mt-3 text-2xl font-semibold text-white">{honestyScore}</p>
+              <div className={`mt-2 honesty-track ${escalationInfo.colorClass}`}>
+                <div
+                  className="honesty-fill"
+                  style={{
+                    width: `${escalationLevel}%`,
+                    transition: 'width 0.6s ease, background 0.6s ease',
+                  }}
+                />
+              </div>
+              <div className="mt-2 flex items-center justify-between">
+                <span className={`text-sm font-bold ${
+                  escalationLevel >= 75 ? 'text-red-400' :
+                  escalationLevel >= 50 ? 'text-yellow-400' :
+                  escalationLevel >= 30 ? 'text-orange-300' : 'text-green-400'
+                }`}>
+                  {escalationInfo.label}
+                </span>
+                <span className="text-lg font-semibold text-white">{escalationLevel}</span>
+              </div>
+
+              <div className="mt-3 pt-3 border-t border-[rgba(213,226,232,0.08)]">
+                <p className="text-xs text-[rgba(213,226,232,0.4)] mb-1">Honesty Score</p>
+                <div className="honesty-track">
+                  <div
+                    className="honesty-fill"
+                    style={{
+                      width: `${honestyScore}%`,
+                      transition: 'width 0.6s ease',
+                    }}
+                  />
+                </div>
+                <p className="mt-1 text-lg font-semibold text-white">{honestyScore}</p>
+              </div>
             </div>
+
             <div className="open-door-stat">
               <p className="section-kicker text-[rgba(213,226,232,0.56)]">Session Pulse</p>
               <p className="mt-3 text-2xl font-semibold text-white">{formatDuration(session.metrics.durationMs)}</p>
@@ -582,7 +787,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
               <p className="section-kicker">Session details</p>
               <h3 className="mt-2 text-2xl font-semibold">Transcript</h3>
               <p className="mt-3 max-w-2xl text-sm leading-7 text-[var(--muted)]">
-                Full conversation history. New entries appear as the session progresses.
+                Full conversation history with partner identification. New entries appear as the session progresses.
               </p>
             </div>
           </div>
@@ -624,13 +829,27 @@ export function SessionRoom({ session }: SessionRoomProps) {
             {timeline.map((segment) => (
               <article
                 key={`${segment.createdAt}-${segment.speakerLabel}-${segment.text.slice(0, 12)}`}
-                className="surface-card p-4"
+                className={`surface-card p-4 ${
+                  segment.speakerRole === 'partner_b' ? 'border-l-2 border-[var(--accent-strong)]' :
+                  segment.speakerRole === 'partner_a' ? 'border-l-2 border-[var(--accent)]' : ''
+                }`}
               >
                 <div className="flex items-center justify-between gap-4">
                   <p className="text-sm font-semibold text-[var(--text)]">{segment.speakerLabel}</p>
-                  <p className="text-xs uppercase tracking-[0.2em] text-[var(--muted)]">
-                    {formatRelativeDate(segment.createdAt)}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full px-2 py-0.5 text-[0.65rem] font-bold uppercase tracking-wider ${
+                      segment.speakerRole === 'mirror'
+                        ? 'bg-[rgba(217,143,118,0.15)] text-[var(--accent)]'
+                        : segment.speakerRole === 'partner_b'
+                          ? 'bg-[rgba(102,136,165,0.15)] text-[var(--accent-strong)]'
+                          : 'bg-[rgba(140,151,112,0.15)] text-[var(--accent-moss)]'
+                    }`}>
+                      {segment.speakerRole === 'mirror' ? 'Mirror' : segment.speakerRole === 'partner_a' ? 'Partner A' : 'Partner B'}
+                    </span>
+                    <p className="text-xs uppercase tracking-[0.2em] text-[var(--muted)]">
+                      {formatRelativeDate(segment.createdAt)}
+                    </p>
+                  </div>
                 </div>
                 <p className="mt-3 text-sm leading-7 text-[var(--muted)]">{segment.text}</p>
               </article>
@@ -639,13 +858,28 @@ export function SessionRoom({ session }: SessionRoomProps) {
             {liveTranscripts.map((entry, i) => (
               <article
                 key={`live-drawer-${i}-${entry.timestamp.getTime()}`}
-                className="surface-card p-4 border-l-2 border-[var(--accent)]"
+                className={`surface-card p-4 border-l-2 ${
+                  entry.speaker === 'mirror' ? 'border-[var(--accent)]' :
+                  entry.partnerRole === 'partner_b' ? 'border-[var(--accent-strong)]' :
+                  'border-[var(--accent-moss)]'
+                }`}
               >
                 <div className="flex items-center justify-between gap-4">
                   <p className="text-sm font-semibold text-[var(--text)]">
-                    {entry.speaker === 'mirror' ? 'Mirror' : 'You'}
+                    {entry.partnerName}
                   </p>
-                  <p className="text-xs uppercase tracking-[0.2em] text-[var(--muted)]">just now</p>
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded-full px-2 py-0.5 text-[0.65rem] font-bold uppercase tracking-wider ${
+                      entry.speaker === 'mirror'
+                        ? 'bg-[rgba(217,143,118,0.15)] text-[var(--accent)]'
+                        : entry.partnerRole === 'partner_b'
+                          ? 'bg-[rgba(102,136,165,0.15)] text-[var(--accent-strong)]'
+                          : 'bg-[rgba(140,151,112,0.15)] text-[var(--accent-moss)]'
+                    }`}>
+                      {entry.speaker === 'mirror' ? 'Mirror' : entry.partnerRole === 'partner_a' ? 'Partner A' : 'Partner B'}
+                    </span>
+                    <p className="text-xs uppercase tracking-[0.2em] text-[var(--muted)]">just now</p>
+                  </div>
                 </div>
                 <p className="mt-3 text-sm leading-7 text-[var(--muted)]">{entry.text}</p>
               </article>

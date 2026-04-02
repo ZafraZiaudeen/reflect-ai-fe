@@ -55,6 +55,7 @@ export function DashboardPage() {
   const [joinForm, setJoinForm] = useState({ inviteCode: '', displayName: '', email: '' })
   const [inviteForm, setInviteForm] = useState({ email: '', recipientName: '' })
   const [reflectionDrafts, setReflectionDrafts] = useState<Record<string, ReflectionDraft>>({})
+  const [savingReflectionByAssignment, setSavingReflectionByAssignment] = useState<Record<string, boolean>>({})
 
   const defaultDisplayName =
     user?.fullName || user?.firstName || user?.username || 'Mirror Partner'
@@ -203,8 +204,16 @@ export function DashboardPage() {
     if (!activeHomeworkGate) {
       return
     }
+    if (savingReflectionByAssignment[assignmentId]) {
+      return
+    }
 
     const draft = reflectionDrafts[assignmentId] ?? { completed: false, reflection: '' }
+    setSavingReflectionByAssignment((current) => ({
+      ...current,
+      [assignmentId]: true,
+    }))
+
     try {
       await submitHomeworkReflection({
         sessionId: activeHomeworkGate.sourceSessionId,
@@ -214,6 +223,12 @@ export function DashboardPage() {
       }).unwrap()
     } catch {
       // Mutation state already exposes the API error to the UI.
+    } finally {
+      setSavingReflectionByAssignment((current) => {
+        const next = { ...current }
+        delete next[assignmentId]
+        return next
+      })
     }
   }
 
@@ -817,6 +832,9 @@ export function DashboardPage() {
                     const existing = assignment.reflections.find(
                       (reflection) => reflection.userId === user?.id,
                     )
+                    const isSavingThisAssignment = Boolean(
+                      savingReflectionByAssignment[assignment.id],
+                    )
                     const draft = reflectionDrafts[assignment.id] ?? {
                       completed: existing?.completed ?? false,
                       reflection: existing?.reflection ?? '',
@@ -870,10 +888,10 @@ export function DashboardPage() {
                         <button
                           type="button"
                           onClick={() => void handleSubmitHomework(assignment.id)}
-                          disabled={homeworkState.isLoading}
+                          disabled={isSavingThisAssignment}
                           className="btn-ghost mt-5"
                         >
-                          {homeworkState.isLoading ? 'Saving reflection...' : 'Save reflection'}
+                          {isSavingThisAssignment ? 'Saving reflection...' : 'Save reflection'}
                         </button>
                       </article>
                     )
