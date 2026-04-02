@@ -212,6 +212,35 @@ a {
   border-radius: inherit;
   background: linear-gradient(90deg, #94b8b1 0%, #d7b46c 56%, #d2897a 100%);
   box-shadow: 0 0 18px rgba(210, 137, 122, 0.2);
+  transition: width 0.6s ease, background 0.6s ease, box-shadow 0.6s ease;
+}
+
+/* ── Escalation level color states ────────────────────────────── */
+
+.escalation-green .honesty-fill {
+  background: linear-gradient(90deg, #6ecf8e 0%, #94b8b1 100%);
+  box-shadow: 0 0 14px rgba(110, 207, 142, 0.25);
+}
+
+.escalation-warm .honesty-fill {
+  background: linear-gradient(90deg, #94b8b1 0%, #d7b46c 100%);
+  box-shadow: 0 0 16px rgba(215, 180, 108, 0.25);
+}
+
+.escalation-yellow .honesty-fill {
+  background: linear-gradient(90deg, #d7b46c 0%, #e8a455 100%);
+  box-shadow: 0 0 20px rgba(232, 164, 85, 0.3);
+}
+
+.escalation-red .honesty-fill {
+  background: linear-gradient(90deg, #d2897a 0%, #e05252 100%);
+  box-shadow: 0 0 24px rgba(224, 82, 82, 0.4);
+  animation: escalation-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes escalation-pulse {
+  0%, 100% { box-shadow: 0 0 24px rgba(224, 82, 82, 0.4); }
+  50% { box-shadow: 0 0 36px rgba(224, 82, 82, 0.65); }
 }
 
 .open-door-panel {
