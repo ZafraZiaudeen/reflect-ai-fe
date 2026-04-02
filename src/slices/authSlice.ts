@@ -1,29 +1,25 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
 
 interface AuthState {
-  clerkToken: string | null
   ready: boolean
+  isAuthenticated: boolean
 }
 
 const initialState: AuthState = {
-  clerkToken: null,
   ready: false,
+  isAuthenticated: false,
 }
 
 const authSlice = createSlice({
   name: 'auth',
   initialState,
   reducers: {
-    setClerkToken(state, action: PayloadAction<string | null>) {
-      state.clerkToken = action.payload
+    setAuthState(state, action: PayloadAction<{ isAuthenticated: boolean }>) {
       state.ready = true
-    },
-    clearClerkToken(state) {
-      state.clerkToken = null
-      state.ready = true
+      state.isAuthenticated = action.payload.isAuthenticated
     },
   },
 })
 
-export const { setClerkToken, clearClerkToken } = authSlice.actions
+export const { setAuthState } = authSlice.actions
 export default authSlice.reducer

@@ -3,13 +3,22 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
 interface SessionState {
   selectedModelId: string | null
   transcriptDrawerOpen: boolean
-  roomStatus: 'idle' | 'connecting' | 'connected'
+  roomStatus:
+    | 'idle'
+    | 'authenticating'
+    | 'opening'
+    | 'waiting_for_partner'
+    | 'mirror_joining'
+    | 'live'
+    | 'reconnecting'
+    | 'saved'
+    | 'error'
   latestInterventionId: string | null
 }
 
 const initialState: SessionState = {
   selectedModelId: null,
-  transcriptDrawerOpen: true,
+  transcriptDrawerOpen: false,
   roomStatus: 'idle',
   latestInterventionId: null,
 }

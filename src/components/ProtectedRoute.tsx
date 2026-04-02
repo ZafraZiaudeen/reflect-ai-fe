@@ -1,9 +1,10 @@
 import { useAuth } from '@clerk/react'
-import { Navigate, Outlet } from 'react-router-dom'
+import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAppSelector } from '../app/hooks'
 
 export function ProtectedRoute() {
   const { isLoaded, userId } = useAuth()
+  const location = useLocation()
   const authReady = useAppSelector((state) => state.auth.ready)
 
   if (!isLoaded || (userId && !authReady)) {
@@ -18,7 +19,14 @@ export function ProtectedRoute() {
   }
 
   if (!userId) {
-    return <Navigate to="/" replace />
+    const redirectPath = `${location.pathname}${location.search}${location.hash}`
+    const search = new URLSearchParams()
+
+    if (redirectPath && redirectPath !== '/') {
+      search.set('redirect', redirectPath)
+    }
+
+    return <Navigate to={`/sign-in${search.toString() ? `?${search.toString()}` : ''}`} replace />
   }
 
   return <Outlet />

@@ -1,34 +1,119 @@
+import { getToken } from '@clerk/react'
+import type {
+  BaseQueryApi,
+  BaseQueryFn,
+  FetchArgs,
+  FetchBaseQueryError,
+} from '@reduxjs/toolkit/query'
 import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react'
-import type { RootState } from '../../app/store'
 import type {
   CoupleSummary,
   DashboardResponse,
   LiveKitTokenResponse,
   ModelOption,
   SessionSummary,
+  WorkspaceLeaveResponse,
 } from '../../types/mirror'
 
 const baseUrl = import.meta.env.VITE_API_URL || '/api'
-const demoUserId = import.meta.env.VITE_DEMO_USER_ID
+const demoUserId = import.meta.env.VITE_DEMO_USER_ID?.trim()
+const clerkConfigured = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY?.trim())
+
+const rawBaseQuery = fetchBaseQuery({
+  baseUrl,
+  credentials: 'include',
+})
+
+const toHeaders = (headersInit?: FetchArgs['headers']): Headers => {
+  const headers = new Headers()
+
+  if (!headersInit) {
+    return headers
+  }
+
+  if (headersInit instanceof Headers) {
+    headersInit.forEach((value, key) => {
+      headers.set(key, value)
+    })
+    return headers
+  }
+
+  if (Array.isArray(headersInit)) {
+    for (const [key, value] of headersInit) {
+      headers.set(key, value)
+    }
+    return headers
+  }
+
+  for (const [key, value] of Object.entries(headersInit)) {
+    if (typeof value === 'string') {
+      headers.set(key, value)
+    }
+  }
+
+  return headers
+}
+
+const withAuthHeaders = async (
+  args: string | FetchArgs,
+  options?: {
+    skipCache?: boolean
+  },
+): Promise<FetchArgs> => {
+  const headers = toHeaders(typeof args === 'string' ? undefined : args.headers)
+
+  if (clerkConfigured) {
+    let token: string | null = null
+
+    try {
+      token = await getToken({
+        skipCache: options?.skipCache ?? false,
+      })
+    } catch {
+      token = null
+    }
+
+    if (token) {
+      headers.set('authorization', `Bearer ${token}`)
+    } else {
+      headers.delete('authorization')
+    }
+  } else if (demoUserId) {
+    headers.set('x-demo-user-id', demoUserId)
+  }
+
+  if (!headers.has('content-type')) {
+    headers.set('content-type', 'application/json')
+  }
+
+  return typeof args === 'string'
+    ? {
+        url: args,
+        headers,
+      }
+    : {
+        ...args,
+        headers,
+      }
+}
+
+const baseQueryWithClerk: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryError> = async (
+  args,
+  api: BaseQueryApi,
+  extraOptions,
+) => {
+  let result = await rawBaseQuery(await withAuthHeaders(args), api, extraOptions)
+
+  if (result.error?.status === 401 && clerkConfigured) {
+    result = await rawBaseQuery(await withAuthHeaders(args, { skipCache: true }), api, extraOptions)
+  }
+
+  return result
+}
 
 export const mirrorApi = createApi({
   reducerPath: 'mirrorApi',
-  baseQuery: fetchBaseQuery({
-    baseUrl,
-    credentials: 'include',
-    prepareHeaders: (headers, { getState }) => {
-      const token = (getState() as RootState).auth.clerkToken
-      if (token) {
-        headers.set('authorization', `Bearer ${token}`)
-      } else if (demoUserId) {
-        headers.set('x-demo-user-id', demoUserId)
-      }
-      if (!headers.has('content-type')) {
-        headers.set('content-type', 'application/json')
-      }
-      return headers
-    },
-  }),
+  baseQuery: baseQueryWithClerk,
   tagTypes: ['Dashboard', 'Session', 'Model'],
   endpoints: (builder) => ({
     getDashboard: builder.query<DashboardResponse, void>({
@@ -54,6 +139,28 @@ export const mirrorApi = createApi({
         body,
       }),
       invalidatesTags: ['Dashboard'],
+    }),
+    sendWorkspaceInvite: builder.mutation<CoupleSummary, { email: string; recipientName?: string }>({
+      query: (body) => ({
+        url: 'couples/invitations',
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: ['Dashboard'],
+    }),
+    removePartner: builder.mutation<CoupleSummary, void>({
+      query: () => ({
+        url: 'couples/partner',
+        method: 'DELETE',
+      }),
+      invalidatesTags: ['Dashboard', 'Session'],
+    }),
+    leaveWorkspace: builder.mutation<WorkspaceLeaveResponse, void>({
+      query: () => ({
+        url: 'couples/leave',
+        method: 'POST',
+      }),
+      invalidatesTags: ['Dashboard', 'Session'],
     }),
     updatePreferredModel: builder.mutation<ModelOption, { modelId: string }>({
       query: (body) => ({
@@ -118,6 +225,9 @@ export const {
   useGetModelsQuery,
   useGetSessionQuery,
   useJoinCoupleMutation,
+  useLeaveWorkspaceMutation,
+  useRemovePartnerMutation,
+  useSendWorkspaceInviteMutation,
   useSubmitHomeworkReflectionMutation,
   useUpdatePreferredModelMutation,
 } = mirrorApi
