@@ -36,6 +36,14 @@ export interface HomeworkGate {
   unlockedAt?: string | null;
 }
 
+export interface WorkspaceInvitation {
+  email: string;
+  recipientName?: string;
+  invitedByUserId: string;
+  invitedByName: string;
+  sentAt: string;
+}
+
 export interface CoupleSummary {
   id: string;
   inviteCode: string;
@@ -52,6 +60,7 @@ export interface CoupleSummary {
   };
   memorySummary: string;
   activeHomeworkGate: HomeworkGate | null;
+  pendingInvitation: WorkspaceInvitation | null;
 }
 
 export interface TranscriptSegment {
@@ -63,7 +72,7 @@ export interface TranscriptSegment {
   startedAtMs?: number;
   endedAtMs?: number;
   confidence?: number;
-  source: 'frontend-webspeech' | 'agent-livekit' | 'system';
+  source: 'frontend-webspeech' | 'livekit-user' | 'agent-livekit' | 'system';
   tags: string[];
 }
 
@@ -107,6 +116,7 @@ export interface SessionSummary {
   roomName: string;
   status: SessionStatus;
   selectedModel: string;
+  createdByUserId: string;
   startedAt?: string | null;
   endedAt?: string | null;
   report?: TruthReport | null;
@@ -121,9 +131,14 @@ export interface DashboardResponse {
   models: ModelOption[];
   canStartSession: boolean;
   blockerReason?: string;
+  activeSession?: SessionSummary | null;
 }
 
 export interface LiveKitTokenResponse {
   token: string;
   serverUrl: string;
+}
+
+export interface WorkspaceLeaveResponse {
+  leftWorkspace: true;
 }

@@ -20,6 +20,10 @@ export const getApiErrorMessage = (
   }
 
   if ('status' in error) {
+    if (error.status === 401) {
+      return 'Your session expired or could not be refreshed. Please sign in again and reopen the room.'
+    }
+
     if ('error' in error && typeof error.error === 'string' && error.error) {
       return error.error
     }

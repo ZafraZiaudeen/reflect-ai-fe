@@ -21,10 +21,10 @@ export function ModelSelector({
             key={model.id}
             type="button"
             onClick={() => onSelect(model.id)}
-            className={`rounded-3xl border px-5 py-4 text-left transition ${
+            className={`rounded-[1.6rem] border px-5 py-4 text-left transition ${
               isActive
-                ? 'border-[var(--accent-strong)] bg-[rgba(240,170,112,0.16)] shadow-[0_0_0_1px_rgba(240,170,112,0.45)]'
-                : 'border-white/10 bg-white/5 hover:border-white/25 hover:bg-white/8'
+                ? 'border-[rgba(107,134,151,0.3)] bg-[rgba(178,172,136,0.18)] shadow-[0_12px_24px_rgba(98,85,56,0.08)]'
+                : 'border-[var(--panel-border)] bg-[rgba(255,251,242,0.62)] hover:border-[rgba(107,134,151,0.24)] hover:bg-[rgba(255,251,242,0.84)]'
             }`}
           >
             <div className="flex items-center justify-between gap-3">
@@ -32,7 +32,7 @@ export function ModelSelector({
                 <p className="text-sm uppercase tracking-[0.2em] text-[var(--muted)]">{model.provider}</p>
                 <h3 className="mt-1 text-lg font-semibold text-[var(--text)]">{model.label}</h3>
               </div>
-              <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-[var(--muted)]">
+              <span className="rounded-full border border-[var(--panel-border)] px-3 py-1 text-xs text-[var(--muted)]">
                 {model.latency}
               </span>
             </div>
