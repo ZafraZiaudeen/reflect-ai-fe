@@ -189,12 +189,26 @@ export const mirrorApi = createApi({
       }),
       invalidatesTags: ['Dashboard', 'Session'],
     }),
-    submitHomeworkReflection: builder.mutation<unknown, { sessionId: string; assignmentId: string; completed: boolean; reflection: string }>({
+    submitHomeworkReflection: builder.mutation<CoupleSummary, { sessionId: string; assignmentId: string; completed: boolean; reflection: string }>({
       query: ({ sessionId, ...body }) => ({
         url: `sessions/${sessionId}/homework`,
         method: 'PATCH',
         body,
       }),
+      async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+        try {
+          const { data } = await queryFulfilled
+          dispatch(
+            mirrorApi.util.updateQueryData('getDashboard', undefined, (draft) => {
+              if (draft.couple) {
+                draft.couple = data
+              }
+            }),
+          )
+        } catch {
+          // The mutation error already flows through the calling component.
+        }
+      },
       invalidatesTags: ['Dashboard', 'Session'],
     }),
     appendTranscript: builder.mutation<SessionSummary, { sessionId: string; text: string; startedAtMs?: number; endedAtMs?: number; confidence?: number }>({

@@ -1,4 +1,4 @@
-import { useClerk, useUser } from '@clerk/react'
+import { useAuth, useClerk, useUser } from '@clerk/react'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../app/hooks'
@@ -22,7 +22,26 @@ import { formatDuration, formatRelativeDate } from '../utils/format'
 type ReflectionDraft = {
   completed: boolean
   reflection: string
+  dirty: boolean
+  saving: boolean
+  saved: boolean
+  error: string | null
+  lastServerSubmittedAt: string | null
 }
+
+const createReflectionDraft = (existing?: {
+  completed?: boolean
+  reflection?: string
+  submittedAt?: string
+}): ReflectionDraft => ({
+  completed: existing?.completed ?? false,
+  reflection: existing?.reflection ?? '',
+  dirty: false,
+  saving: false,
+  saved: Boolean(existing?.submittedAt),
+  error: null,
+  lastServerSubmittedAt: existing?.submittedAt ?? null,
+})
 
 export function DashboardPage() {
   const navigate = useNavigate()
@@ -30,12 +49,11 @@ export function DashboardPage() {
   const [searchParams] = useSearchParams()
   const dispatch = useAppDispatch()
   const { signOut } = useClerk()
-  const { user } = useUser()
-  const authReady = useAppSelector((state) => state.auth.ready)
-  const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated)
+  const { user, isLoaded: isUserLoaded } = useUser()
+  const { userId } = useAuth()
   const selectedModelId = useAppSelector((state) => state.session.selectedModelId)
   const { data: dashboard, isLoading, error } = useGetDashboardQuery(undefined, {
-    skip: !authReady || !isAuthenticated,
+    skip: !isUserLoaded || !userId,
     refetchOnMountOrArgChange: true,
     pollingInterval: 1500,
     refetchOnFocus: true,
@@ -49,13 +67,12 @@ export function DashboardPage() {
   const [leaveWorkspace, leaveWorkspaceState] = useLeaveWorkspaceMutation()
   const [updatePreferredModel, updateModelState] = useUpdatePreferredModelMutation()
   const [createSession, createSessionState] = useCreateSessionMutation()
-  const [submitHomeworkReflection, homeworkState] = useSubmitHomeworkReflectionMutation()
+  const [submitHomeworkReflection] = useSubmitHomeworkReflectionMutation()
 
   const [createForm, setCreateForm] = useState({ displayName: '', email: '' })
   const [joinForm, setJoinForm] = useState({ inviteCode: '', displayName: '', email: '' })
   const [inviteForm, setInviteForm] = useState({ email: '', recipientName: '' })
   const [reflectionDrafts, setReflectionDrafts] = useState<Record<string, ReflectionDraft>>({})
-  const [savingReflectionByAssignment, setSavingReflectionByAssignment] = useState<Record<string, boolean>>({})
 
   const defaultDisplayName =
     user?.fullName || user?.firstName || user?.username || 'Mirror Partner'
@@ -108,16 +125,30 @@ export function DashboardPage() {
       let changed = false
 
       for (const assignment of assignments) {
-        if (next[assignment.id]) {
+        const existing = assignment.reflections.find((reflection) => reflection.userId === user.id)
+        const serverDraft = createReflectionDraft(existing)
+        const currentDraft = next[assignment.id]
+
+        if (!currentDraft) {
+          next[assignment.id] = serverDraft
+          changed = true
           continue
         }
 
-        const existing = assignment.reflections.find((reflection) => reflection.userId === user.id)
-        next[assignment.id] = {
-          completed: existing?.completed ?? false,
-          reflection: existing?.reflection ?? '',
+        if (currentDraft.dirty || currentDraft.saving) {
+          continue
         }
-        changed = true
+
+        const shouldSyncFromServer =
+          currentDraft.lastServerSubmittedAt !== serverDraft.lastServerSubmittedAt ||
+          currentDraft.completed !== serverDraft.completed ||
+          currentDraft.reflection !== serverDraft.reflection ||
+          currentDraft.saved !== serverDraft.saved
+
+        if (shouldSyncFromServer) {
+          next[assignment.id] = serverDraft
+          changed = true
+        }
       }
 
       return changed ? next : current
@@ -200,35 +231,79 @@ export function DashboardPage() {
 
   const activeHomeworkGate = dashboard?.couple?.activeHomeworkGate
 
+  const updateReflectionDraft = (
+    assignmentId: string,
+    nextValue: Partial<Pick<ReflectionDraft, 'completed' | 'reflection'>>,
+  ) => {
+    setReflectionDrafts((current) => {
+      const existingDraft = current[assignmentId] ?? createReflectionDraft()
+      return {
+        ...current,
+        [assignmentId]: {
+          ...existingDraft,
+          ...nextValue,
+          dirty: true,
+          saving: false,
+          saved: false,
+          error: null,
+        },
+      }
+    })
+  }
+
   const handleSubmitHomework = async (assignmentId: string) => {
     if (!activeHomeworkGate) {
       return
     }
-    if (savingReflectionByAssignment[assignmentId]) {
+    const draft = reflectionDrafts[assignmentId] ?? createReflectionDraft()
+    if (draft.saving) {
       return
     }
 
-    const draft = reflectionDrafts[assignmentId] ?? { completed: false, reflection: '' }
-    setSavingReflectionByAssignment((current) => ({
+    setReflectionDrafts((current) => ({
       ...current,
-      [assignmentId]: true,
+      [assignmentId]: {
+        ...(current[assignmentId] ?? createReflectionDraft()),
+        saving: true,
+        error: null,
+      },
     }))
 
     try {
-      await submitHomeworkReflection({
+      const couple = await submitHomeworkReflection({
         sessionId: activeHomeworkGate.sourceSessionId,
         assignmentId,
         completed: draft.completed,
         reflection: draft.reflection.trim(),
       }).unwrap()
-    } catch {
-      // Mutation state already exposes the API error to the UI.
-    } finally {
-      setSavingReflectionByAssignment((current) => {
-        const next = { ...current }
-        delete next[assignmentId]
-        return next
-      })
+
+      const savedReflection =
+        couple.activeHomeworkGate?.assignments
+          .find((assignment) => assignment.id === assignmentId)
+          ?.reflections.find((reflection) => reflection.userId === user?.id) ?? null
+
+      setReflectionDrafts((current) => ({
+        ...current,
+        [assignmentId]: {
+          completed: savedReflection?.completed ?? draft.completed,
+          reflection: savedReflection?.reflection ?? draft.reflection,
+          dirty: false,
+          saving: false,
+          saved: true,
+          error: null,
+          lastServerSubmittedAt: savedReflection?.submittedAt ?? current[assignmentId]?.lastServerSubmittedAt ?? null,
+        },
+      }))
+    } catch (submissionError) {
+      setReflectionDrafts((current) => ({
+        ...current,
+        [assignmentId]: {
+          ...(current[assignmentId] ?? draft),
+          saving: false,
+          saved: false,
+          error: getApiErrorMessage(submissionError as Parameters<typeof getApiErrorMessage>[0]),
+        },
+      }))
     }
   }
 
@@ -257,7 +332,7 @@ export function DashboardPage() {
     }
   }
 
-  if (!authReady || !isAuthenticated || isLoading) {
+  if (!isUserLoaded || !userId || isLoading) {
     return (
       <div className="ambient-shell">
         <div className="mx-auto flex min-h-screen max-w-6xl items-center justify-center px-6 py-10 lg:px-10">
@@ -832,13 +907,18 @@ export function DashboardPage() {
                     const existing = assignment.reflections.find(
                       (reflection) => reflection.userId === user?.id,
                     )
-                    const isSavingThisAssignment = Boolean(
-                      savingReflectionByAssignment[assignment.id],
-                    )
-                    const draft = reflectionDrafts[assignment.id] ?? {
-                      completed: existing?.completed ?? false,
-                      reflection: existing?.reflection ?? '',
-                    }
+                    const draft = reflectionDrafts[assignment.id] ?? createReflectionDraft(existing)
+                    const draftStatus = draft.error
+                      ? draft.error
+                      : draft.saving
+                        ? 'Saving reflection...'
+                        : draft.dirty
+                          ? 'Unsaved changes'
+                          : existing
+                            ? `Last saved ${formatRelativeDate(existing.submittedAt)}`
+                            : draft.saved && draft.lastServerSubmittedAt
+                              ? `Last saved ${formatRelativeDate(draft.lastServerSubmittedAt)}`
+                              : 'Not saved yet'
 
                     return (
                       <article key={assignment.id} className="surface-card p-6">
@@ -854,13 +934,9 @@ export function DashboardPage() {
                             type="checkbox"
                             checked={draft.completed}
                             onChange={(event) =>
-                              setReflectionDrafts((current) => ({
-                                ...current,
-                                [assignment.id]: {
-                                  completed: event.target.checked,
-                                  reflection: current[assignment.id]?.reflection ?? draft.reflection,
-                                },
-                              }))
+                              updateReflectionDraft(assignment.id, {
+                                completed: event.target.checked,
+                              })
                             }
                             className="h-4 w-4"
                           />
@@ -869,13 +945,9 @@ export function DashboardPage() {
                         <textarea
                           value={draft.reflection}
                           onChange={(event) =>
-                            setReflectionDrafts((current) => ({
-                              ...current,
-                              [assignment.id]: {
-                                completed: current[assignment.id]?.completed ?? draft.completed,
-                                reflection: event.target.value,
-                              },
-                            }))
+                            updateReflectionDraft(assignment.id, {
+                              reflection: event.target.value,
+                            })
                           }
                           rows={5}
                           className="mt-4"
@@ -883,25 +955,23 @@ export function DashboardPage() {
                         />
                         <p className="mt-4 text-xs uppercase tracking-[0.2em] text-[var(--muted)]">
                           {assignment.reflections.length}/{activeHomeworkGate.requiredReflections} submitted
-                          {existing ? ` - Last saved ${formatRelativeDate(existing.submittedAt)}` : ''}
+                          {draft.lastServerSubmittedAt ? ` - Last saved ${formatRelativeDate(draft.lastServerSubmittedAt)}` : ''}
+                        </p>
+                        <p className={`mt-3 text-sm ${draft.error ? 'text-[var(--danger)]' : 'text-[var(--muted)]'}`}>
+                          {draftStatus}
                         </p>
                         <button
                           type="button"
                           onClick={() => void handleSubmitHomework(assignment.id)}
-                          disabled={isSavingThisAssignment}
+                          disabled={draft.saving}
                           className="btn-ghost mt-5"
                         >
-                          {isSavingThisAssignment ? 'Saving reflection...' : 'Save reflection'}
+                          {draft.saving ? 'Saving reflection...' : draft.saved && !draft.dirty ? 'Saved' : 'Save reflection'}
                         </button>
                       </article>
                     )
                   })}
                 </div>
-                {homeworkState.error && (
-                  <p className="mt-5 text-sm text-[var(--danger)]">
-                    {getApiErrorMessage(homeworkState.error)}
-                  </p>
-                )}
               </section>
             )}
 

@@ -1,9 +1,38 @@
-import { SignIn, SignUp } from '@clerk/react'
+import { ClerkDegraded, ClerkFailed, ClerkLoaded, ClerkLoading, SignIn, SignUp } from '@clerk/react'
 import { useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 interface AuthPageProps {
   mode: 'sign-in' | 'sign-up'
+}
+
+function AuthCardLoading() {
+  return (
+    <div className="w-full max-w-md rounded-[2rem] border border-[rgba(32,24,12,0.08)] bg-[rgba(255,252,247,0.72)] p-8 shadow-[0_24px_80px_rgba(72,46,11,0.08)]">
+      <p className="section-kicker">Secure access</p>
+      <h2 className="mt-4 text-2xl font-semibold">Preparing sign-in</h2>
+      <div className="mt-6 space-y-3">
+        <div className="h-12 rounded-full bg-[rgba(112,94,60,0.08)]" />
+        <div className="h-12 rounded-full bg-[rgba(112,94,60,0.08)]" />
+        <div className="h-44 rounded-[1.5rem] bg-[rgba(112,94,60,0.06)]" />
+      </div>
+    </div>
+  )
+}
+
+function AuthCardError({ mode }: { mode: 'sign-in' | 'sign-up' }) {
+  return (
+    <div className="w-full max-w-md rounded-[2rem] border border-[rgba(176,84,63,0.18)] bg-[rgba(255,248,244,0.9)] p-8 shadow-[0_24px_80px_rgba(72,46,11,0.08)]">
+      <p className="section-kicker">Authentication issue</p>
+      <h2 className="mt-4 text-2xl font-semibold">
+        {mode === 'sign-in' ? 'Sign-in could not load.' : 'Sign-up could not load.'}
+      </h2>
+      <p className="mt-4 text-sm leading-7 text-[var(--muted)]">
+        Clerk did not finish loading. Refresh once, then verify the publishable key and allow Clerk
+        scripts for this site.
+      </p>
+    </div>
+  )
 }
 
 export function AuthPage({ mode }: AuthPageProps) {
@@ -76,21 +105,35 @@ export function AuthPage({ mode }: AuthPageProps) {
         </section>
 
         <div className="glass-panel flex items-center justify-center p-6 lg:p-10">
-          {mode === 'sign-in' ? (
-            <SignIn
-              path="/sign-in"
-              routing="path"
-              signUpUrl="/sign-up"
-              forceRedirectUrl={redirectUrl}
-            />
-          ) : (
-            <SignUp
-              path="/sign-up"
-              routing="path"
-              signInUrl="/sign-in"
-              forceRedirectUrl={redirectUrl}
-            />
-          )}
+          <ClerkLoading>
+            <AuthCardLoading />
+          </ClerkLoading>
+
+          <ClerkDegraded>
+            <AuthCardError mode={mode} />
+          </ClerkDegraded>
+
+          <ClerkFailed>
+            <AuthCardError mode={mode} />
+          </ClerkFailed>
+
+          <ClerkLoaded>
+            {mode === 'sign-in' ? (
+              <SignIn
+                path="/sign-in"
+                routing="path"
+                signUpUrl="/sign-up"
+                forceRedirectUrl={redirectUrl}
+              />
+            ) : (
+              <SignUp
+                path="/sign-up"
+                routing="path"
+                signInUrl="/sign-in"
+                forceRedirectUrl={redirectUrl}
+              />
+            )}
+          </ClerkLoaded>
         </div>
       </div>
     </div>

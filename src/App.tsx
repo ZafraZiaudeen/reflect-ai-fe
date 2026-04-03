@@ -1,5 +1,4 @@
 import { Navigate, Route, Routes, useParams } from 'react-router-dom'
-import { AuthSync } from './components/AuthSync'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { AuthPage } from './pages/AuthPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -18,25 +17,22 @@ function LegacySessionRedirect() {
 
 function App() {
   return (
-    <>
-      <AuthSync />
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/sign-in/*" element={<AuthPage mode="sign-in" />} />
-        <Route path="/sign-up/*" element={<AuthPage mode="sign-up" />} />
+    <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/sign-in/*" element={<AuthPage mode="sign-in" />} />
+      <Route path="/sign-up/*" element={<AuthPage mode="sign-up" />} />
 
-        <Route path="/app" element={<ProtectedRoute />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="sessions/:sessionId" element={<SessionPage />} />
-        </Route>
+      <Route path="/app" element={<ProtectedRoute />}>
+        <Route index element={<DashboardPage />} />
+        <Route path="sessions/:sessionId" element={<SessionPage />} />
+      </Route>
 
-        <Route element={<ProtectedRoute />}>
-          <Route path="/sessions/:sessionId" element={<LegacySessionRedirect />} />
-        </Route>
+      <Route element={<ProtectedRoute />}>
+        <Route path="/sessions/:sessionId" element={<LegacySessionRedirect />} />
+      </Route>
 
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   )
 }
 

@@ -1,13 +1,11 @@
 import { useAuth } from '@clerk/react'
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
-import { useAppSelector } from '../app/hooks'
 
 export function ProtectedRoute() {
   const { isLoaded, userId } = useAuth()
   const location = useLocation()
-  const authReady = useAppSelector((state) => state.auth.ready)
 
-  if (!isLoaded || (userId && !authReady)) {
+  if (!isLoaded) {
     return (
       <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex items-center justify-center">
         <div className="glass-panel max-w-md p-8 text-center">

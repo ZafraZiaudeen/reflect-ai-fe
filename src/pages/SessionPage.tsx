@@ -1,5 +1,5 @@
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { useAppSelector } from '../app/hooks'
+import { useAuth } from '@clerk/react'
 import { SessionRoom } from '../components/SessionRoom'
 import { useGetSessionQuery } from '../services/api/mirrorApi'
 import { getApiErrorMessage } from '../utils/api'
@@ -7,10 +7,9 @@ import { formatDuration, formatRelativeDate } from '../utils/format'
 
 export function SessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>()
-  const authReady = useAppSelector((state) => state.auth.ready)
-  const isAuthenticated = useAppSelector((state) => state.auth.isAuthenticated)
+  const { isLoaded, userId } = useAuth()
   const { data: session, isLoading, error } = useGetSessionQuery(sessionId ?? '', {
-    skip: !sessionId || !authReady || !isAuthenticated,
+    skip: !sessionId || !isLoaded || !userId,
     pollingInterval: 1500,
     refetchOnFocus: true,
     refetchOnReconnect: true,
@@ -47,7 +46,7 @@ export function SessionPage() {
           </div>
         </header>
 
-        {!authReady || !isAuthenticated || isLoading ? (
+        {!isLoaded || !userId || isLoading ? (
           <div className="glass-panel p-8 text-sm text-[var(--muted)]">
             Authenticating and restoring the room...
           </div>

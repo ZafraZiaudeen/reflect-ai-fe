@@ -80,22 +80,13 @@ const toWebSocketProtocol = (protocol: string): 'ws:' | 'wss:' =>
   protocol === 'https:' || protocol === 'wss:' ? 'wss:' : 'ws:'
 
 const buildVoiceWebSocketEndpoint = (): URL => {
-  const configuredVoiceUrl = import.meta.env.VITE_VOICE_WS_URL?.trim()
-  if (configuredVoiceUrl) {
-    const endpoint = new URL(configuredVoiceUrl, window.location.origin)
-    endpoint.protocol = toWebSocketProtocol(endpoint.protocol)
-    if (!endpoint.pathname || endpoint.pathname === '/') {
-      endpoint.pathname = '/api/voice'
-    }
-    endpoint.search = ''
-    endpoint.hash = ''
-    return endpoint
-  }
-
   const configuredApiUrl = import.meta.env.VITE_API_URL?.trim()
+  const configuredVoiceUrl = import.meta.env.VITE_VOICE_WS_URL?.trim()
   const endpoint = configuredApiUrl
     ? new URL(configuredApiUrl, window.location.origin)
-    : new URL(window.location.origin)
+    : configuredVoiceUrl
+      ? new URL(configuredVoiceUrl, window.location.origin)
+      : new URL(window.location.origin)
 
   endpoint.protocol = toWebSocketProtocol(endpoint.protocol)
   endpoint.pathname = '/api/voice'
@@ -170,6 +161,13 @@ export function SessionRoom({ session }: SessionRoomProps) {
   useEffect(() => {
     dispatch(setRoomStatus(roomStatusFromVoiceStatus(voiceStatus)))
   }, [dispatch, voiceStatus])
+
+  useEffect(() => {
+    const persistedHonestyScore = session.report?.honestyScore ?? session.metrics.honestyScore ?? 72
+    if (voiceStatus === 'idle' || voiceStatus === 'error') {
+      setHonestyScore(persistedHonestyScore)
+    }
+  }, [session.id, session.metrics.honestyScore, session.report?.honestyScore, voiceStatus])
 
   // Auto-dismiss intervention alert after 8 seconds
   useEffect(() => {
@@ -379,6 +377,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
 
           case 'error':
             console.error('[SessionRoom] Server error:', msg.message)
+            setVoiceStatus('error')
             setErrorMessage(msg.message ?? 'An error occurred.')
             break
 
@@ -429,6 +428,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
       processor.connect(captureCtx.destination)
     } catch (err) {
       console.error('[SessionRoom] Microphone access failed:', err)
+      setVoiceStatus('error')
       setErrorMessage(
         'Microphone access was blocked. Please allow microphone permissions and try again.',
       )
@@ -446,6 +446,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
     setInterimSpeaker('')
     setDetectedPatterns([])
     setInterventionAlert(null)
+    setConnectedPartners([])
     stopPlayback()
 
     if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
@@ -476,15 +477,20 @@ export function SessionRoom({ session }: SessionRoomProps) {
     ws.onerror = (err) => {
       console.error('[SessionRoom] WebSocket error:', err)
       setVoiceStatus('error')
-      setErrorMessage('Voice connection failed. Please try again.')
+      setErrorMessage('Voice room could not connect to the backend. Check the deployed API /api/voice path and try again.')
     }
 
     ws.onclose = (event) => {
       console.log('[SessionRoom] WebSocket closed:', event.code, event.reason)
       if (sessionActiveRef.current) {
         sessionActiveRef.current = false
-        setVoiceStatus('idle')
+        setVoiceStatus(event.code === 1000 ? 'idle' : 'error')
         stopPlayback()
+        if (event.code !== 1000) {
+          setErrorMessage(
+            event.reason || 'The voice room closed unexpectedly. Re-open the room after the backend is healthy.',
+          )
+        }
       }
     }
   }, [canOpenRoom, session.id, user?.id, handleWsMessage, startMicCapture, stopPlayback])
