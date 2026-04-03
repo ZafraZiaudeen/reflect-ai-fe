@@ -76,6 +76,43 @@ function downsample(buffer: Float32Array, sourceSampleRate: number, targetSample
   return result
 }
 
+const toWebSocketProtocol = (protocol: string): 'ws:' | 'wss:' =>
+  protocol === 'https:' || protocol === 'wss:' ? 'wss:' : 'ws:'
+
+const buildVoiceWebSocketEndpoint = (): URL => {
+  const configuredVoiceUrl = import.meta.env.VITE_VOICE_WS_URL?.trim()
+  if (configuredVoiceUrl) {
+    const endpoint = new URL(configuredVoiceUrl, window.location.origin)
+    endpoint.protocol = toWebSocketProtocol(endpoint.protocol)
+    if (!endpoint.pathname || endpoint.pathname === '/') {
+      endpoint.pathname = '/api/voice'
+    }
+    endpoint.search = ''
+    endpoint.hash = ''
+    return endpoint
+  }
+
+  const configuredApiUrl = import.meta.env.VITE_API_URL?.trim()
+  const endpoint = configuredApiUrl
+    ? new URL(configuredApiUrl, window.location.origin)
+    : new URL(window.location.origin)
+
+  endpoint.protocol = toWebSocketProtocol(endpoint.protocol)
+  endpoint.pathname = '/api/voice'
+  endpoint.search = ''
+  endpoint.hash = ''
+  return endpoint
+}
+
+const buildVoiceWebSocketUrl = (sessionId: string, userId: string): string => {
+  const endpoint = buildVoiceWebSocketEndpoint()
+  endpoint.searchParams.set('sessionId', sessionId)
+  if (userId) {
+    endpoint.searchParams.set('userId', userId)
+  }
+  return endpoint.toString()
+}
+
 
 const getEscalationInfo = (level: number): { label: string; colorClass: string } => {
   if (level >= 75) return { label: 'Expert Mode', colorClass: 'escalation-red' }
@@ -97,9 +134,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
   const [interimText, setInterimText] = useState<string>('')
   const [interimSpeaker, setInterimSpeaker] = useState<string>('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [micEnabled, setMicEnabled] = useState(false)
   const [myPartnerName, setMyPartnerName] = useState<string>('')
-  const [myPartnerRole, setMyPartnerRole] = useState<string>('')
   const [connectedPartners, setConnectedPartners] = useState<Array<{ role: string; name: string }>>([])
 
   // Real-time honesty & escalation
@@ -256,7 +291,6 @@ export function SessionRoom({ session }: SessionRoomProps) {
           case 'connected':
             setVoiceStatus('listening')
             if (msg.partnerName) setMyPartnerName(msg.partnerName)
-            if (msg.partnerRole) setMyPartnerRole(msg.partnerRole)
             if (typeof msg.honestyScore === 'number') setHonestyScore(msg.honestyScore)
             if (typeof msg.escalationLevel === 'number') setEscalationLevel(msg.escalationLevel)
             break
@@ -393,8 +427,6 @@ export function SessionRoom({ session }: SessionRoomProps) {
 
       source.connect(processor)
       processor.connect(captureCtx.destination)
-
-      setMicEnabled(true)
     } catch (err) {
       console.error('[SessionRoom] Microphone access failed:', err)
       setErrorMessage(
@@ -426,10 +458,8 @@ export function SessionRoom({ session }: SessionRoomProps) {
     sessionActiveRef.current = true
 
     // Build WebSocket URL with userId for partner identification
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const host = window.location.host
     const userId = user?.id || ''
-    const wsUrl = `${protocol}//${host}/api/voice?sessionId=${session.id}&userId=${encodeURIComponent(userId)}`
+    const wsUrl = buildVoiceWebSocketUrl(session.id, userId)
 
     const ws = new WebSocket(wsUrl)
     wsRef.current = ws
@@ -454,7 +484,6 @@ export function SessionRoom({ session }: SessionRoomProps) {
       if (sessionActiveRef.current) {
         sessionActiveRef.current = false
         setVoiceStatus('idle')
-        setMicEnabled(false)
         stopPlayback()
       }
     }
@@ -470,7 +499,6 @@ export function SessionRoom({ session }: SessionRoomProps) {
     scriptProcessorRef.current = null
     captureContextRef.current?.close()
     captureContextRef.current = null
-    setMicEnabled(false)
 
     stopPlayback()
 
