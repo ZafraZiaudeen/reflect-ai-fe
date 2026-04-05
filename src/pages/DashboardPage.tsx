@@ -20,28 +20,151 @@ import { getApiErrorMessage } from '../utils/api'
 import { formatDuration, formatRelativeDate } from '../utils/format'
 
 type ReflectionDraft = {
+  assignmentId: string | null
   completed: boolean
   reflection: string
+  editing: boolean
   dirty: boolean
   saving: boolean
   saved: boolean
   error: string | null
   lastServerSubmittedAt: string | null
+  lastLocalSavedAt: string | null
+}
+
+type StoredReflectionDraft = {
+  completed: boolean
+  reflection: string
+  dirty: boolean
+  lastLocalSavedAt: string | null
 }
 
 const createReflectionDraft = (existing?: {
+  assignmentId?: string | null
   completed?: boolean
   reflection?: string
   submittedAt?: string
 }): ReflectionDraft => ({
+  assignmentId: existing?.assignmentId ?? null,
   completed: existing?.completed ?? false,
   reflection: existing?.reflection ?? '',
+  editing: !Boolean(existing?.submittedAt),
   dirty: false,
   saving: false,
   saved: Boolean(existing?.submittedAt),
   error: null,
   lastServerSubmittedAt: existing?.submittedAt ?? null,
+  lastLocalSavedAt: null,
 })
+
+const REFLECTION_DRAFT_STORAGE_KEY = 'mirror-reflection-drafts'
+
+const readStoredReflectionDraft = (assignmentId: string): StoredReflectionDraft | null => {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = window.localStorage.getItem(REFLECTION_DRAFT_STORAGE_KEY)
+    if (!raw) {
+      return null
+    }
+
+    const storedDrafts = JSON.parse(raw) as Record<string, Partial<StoredReflectionDraft>>
+    const storedDraft = storedDrafts[assignmentId]
+    if (!storedDraft) {
+      return null
+    }
+
+    return {
+      completed: Boolean(storedDraft.completed),
+      reflection: typeof storedDraft.reflection === 'string' ? storedDraft.reflection : '',
+      dirty: Boolean(storedDraft.dirty),
+      lastLocalSavedAt:
+        typeof storedDraft.lastLocalSavedAt === 'string' ? storedDraft.lastLocalSavedAt : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+const writeStoredReflectionDraft = (
+  assignmentId: string | null,
+  draft: StoredReflectionDraft,
+): void => {
+  if (!assignmentId || typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    const raw = window.localStorage.getItem(REFLECTION_DRAFT_STORAGE_KEY)
+    const storedDrafts = raw ? (JSON.parse(raw) as Record<string, StoredReflectionDraft>) : {}
+    const hasStoredContent =
+      draft.completed || draft.reflection.trim().length > 0 || Boolean(draft.lastLocalSavedAt)
+
+    if (hasStoredContent) {
+      storedDrafts[assignmentId] = draft
+    } else {
+      delete storedDrafts[assignmentId]
+    }
+
+    if (Object.keys(storedDrafts).length === 0) {
+      window.localStorage.removeItem(REFLECTION_DRAFT_STORAGE_KEY)
+      return
+    }
+
+    window.localStorage.setItem(REFLECTION_DRAFT_STORAGE_KEY, JSON.stringify(storedDrafts))
+  } catch {
+    // Ignore local storage failures so reflection editing still works.
+  }
+}
+
+const mergeReflectionDraftWithStored = (
+  serverDraft: ReflectionDraft,
+  storedDraft: StoredReflectionDraft | null,
+): ReflectionDraft => {
+  if (!storedDraft) {
+    return serverDraft
+  }
+
+  const hasStoredContent =
+    storedDraft.completed || storedDraft.reflection.trim().length > 0 || Boolean(storedDraft.lastLocalSavedAt)
+  if (!hasStoredContent) {
+    return serverDraft
+  }
+
+  if (storedDraft.dirty) {
+    return {
+      ...serverDraft,
+      completed: storedDraft.completed,
+      reflection: storedDraft.reflection,
+      editing: true,
+      dirty: true,
+      saved: false,
+      lastLocalSavedAt: storedDraft.lastLocalSavedAt,
+    }
+  }
+
+  if (!serverDraft.lastServerSubmittedAt) {
+    return {
+      ...serverDraft,
+      completed: storedDraft.completed,
+      reflection: storedDraft.reflection,
+      editing: true,
+      dirty: false,
+      saved: false,
+      lastLocalSavedAt: storedDraft.lastLocalSavedAt,
+    }
+  }
+
+  return {
+    ...serverDraft,
+    lastLocalSavedAt: storedDraft.lastLocalSavedAt ?? serverDraft.lastLocalSavedAt,
+  }
+}
+
+const getLastKnownSavedAt = (draft: Pick<ReflectionDraft, 'lastServerSubmittedAt' | 'lastLocalSavedAt'>) =>
+  draft.lastServerSubmittedAt || draft.lastLocalSavedAt || null
 
 export function DashboardPage() {
   const navigate = useNavigate()
@@ -72,7 +195,34 @@ export function DashboardPage() {
   const [createForm, setCreateForm] = useState({ displayName: '', email: '' })
   const [joinForm, setJoinForm] = useState({ inviteCode: '', displayName: '', email: '' })
   const [inviteForm, setInviteForm] = useState({ email: '', recipientName: '' })
-  const [reflectionDrafts, setReflectionDrafts] = useState<Record<string, ReflectionDraft>>({})
+  const [reflectionDraft, setReflectionDraft] = useState<ReflectionDraft>(createReflectionDraft())
+
+  const activeHomeworkGate = dashboard?.couple?.activeHomeworkGate
+  const myHomeworkAssignment = activeHomeworkGate?.myAssignment ?? null
+  const myReflectionSubmitted = Boolean(myHomeworkAssignment?.submission?.submittedAt)
+  const partnerReflectionSubmitted = activeHomeworkGate?.partnerStatus
+    ? activeHomeworkGate.partnerStatus.hasSubmitted
+    : true
+  const reflectionGateLocked = Boolean(
+    activeHomeworkGate && (!myReflectionSubmitted || !partnerReflectionSubmitted),
+  )
+  const storedReflectionDraft =
+    myHomeworkAssignment ? readStoredReflectionDraft(myHomeworkAssignment.id) : null
+  const serverReflectionDraft = myHomeworkAssignment
+    ? createReflectionDraft({
+        assignmentId: myHomeworkAssignment.id,
+        completed: myHomeworkAssignment.submission?.completed,
+        reflection: myHomeworkAssignment.submission?.reflection,
+        submittedAt: myHomeworkAssignment.submission?.submittedAt,
+      })
+    : createReflectionDraft()
+  const hydratedReflectionDraft = myHomeworkAssignment
+    ? mergeReflectionDraftWithStored(serverReflectionDraft, storedReflectionDraft)
+    : createReflectionDraft()
+  const activeReflectionDraft =
+    myHomeworkAssignment && reflectionDraft.assignmentId !== myHomeworkAssignment.id
+      ? hydratedReflectionDraft
+      : reflectionDraft
 
   const defaultDisplayName =
     user?.fullName || user?.firstName || user?.username || 'Mirror Partner'
@@ -115,45 +265,71 @@ export function DashboardPage() {
   }, [dashboard, dispatch, selectedModelId])
 
   useEffect(() => {
-    const assignments = dashboard?.couple?.activeHomeworkGate?.assignments
-    if (!assignments || !user?.id) {
+    if (!myHomeworkAssignment) {
+      setReflectionDraft((current) =>
+        current.assignmentId === null ? current : createReflectionDraft(),
+      )
       return
     }
 
-    setReflectionDrafts((current) => {
-      const next = { ...current }
-      let changed = false
+    setReflectionDraft((current) => {
+      if (current.assignmentId !== myHomeworkAssignment.id) {
+        return hydratedReflectionDraft
+      }
 
-      for (const assignment of assignments) {
-        const existing = assignment.reflections.find((reflection) => reflection.userId === user.id)
-        const serverDraft = createReflectionDraft(existing)
-        const currentDraft = next[assignment.id]
+      if (current.dirty || current.saving) {
+        return current
+      }
 
-        if (!currentDraft) {
-          next[assignment.id] = serverDraft
-          changed = true
-          continue
-        }
+      if (!hydratedReflectionDraft.lastServerSubmittedAt && getLastKnownSavedAt(current)) {
+        return current
+      }
 
-        if (currentDraft.dirty || currentDraft.saving) {
-          continue
-        }
-
-        const shouldSyncFromServer =
-          currentDraft.lastServerSubmittedAt !== serverDraft.lastServerSubmittedAt ||
-          currentDraft.completed !== serverDraft.completed ||
-          currentDraft.reflection !== serverDraft.reflection ||
-          currentDraft.saved !== serverDraft.saved
-
-        if (shouldSyncFromServer) {
-          next[assignment.id] = serverDraft
-          changed = true
+      if (hydratedReflectionDraft.lastServerSubmittedAt) {
+        return {
+          ...hydratedReflectionDraft,
+          editing: false,
+          lastLocalSavedAt: current.lastLocalSavedAt,
+          saved: true,
         }
       }
 
-      return changed ? next : current
+      const shouldSyncFromServer =
+        current.lastServerSubmittedAt !== hydratedReflectionDraft.lastServerSubmittedAt ||
+        current.completed !== hydratedReflectionDraft.completed ||
+        current.reflection !== hydratedReflectionDraft.reflection ||
+        current.saved !== hydratedReflectionDraft.saved
+
+      return shouldSyncFromServer
+        ? {
+            ...hydratedReflectionDraft,
+            lastLocalSavedAt: current.lastLocalSavedAt,
+          }
+        : current
     })
-  }, [dashboard?.couple?.activeHomeworkGate?.assignments, user?.id])
+  }, [
+    hydratedReflectionDraft.completed,
+    hydratedReflectionDraft.lastLocalSavedAt,
+    hydratedReflectionDraft.lastServerSubmittedAt,
+    hydratedReflectionDraft.reflection,
+    hydratedReflectionDraft.saved,
+    myHomeworkAssignment?.id,
+  ])
+
+  useEffect(() => {
+    writeStoredReflectionDraft(reflectionDraft.assignmentId, {
+      completed: reflectionDraft.completed,
+      reflection: reflectionDraft.reflection,
+      dirty: reflectionDraft.dirty,
+      lastLocalSavedAt: reflectionDraft.lastLocalSavedAt,
+    })
+  }, [
+    reflectionDraft.assignmentId,
+    reflectionDraft.completed,
+    reflectionDraft.dirty,
+    reflectionDraft.lastLocalSavedAt,
+    reflectionDraft.reflection,
+  ])
 
   useEffect(() => {
     const pendingInvitation = dashboard?.couple?.pendingInvitation
@@ -229,81 +405,126 @@ export function DashboardPage() {
     }
   }
 
-  const activeHomeworkGate = dashboard?.couple?.activeHomeworkGate
-
   const updateReflectionDraft = (
-    assignmentId: string,
     nextValue: Partial<Pick<ReflectionDraft, 'completed' | 'reflection'>>,
   ) => {
-    setReflectionDrafts((current) => {
-      const existingDraft = current[assignmentId] ?? createReflectionDraft()
+    if (!myHomeworkAssignment) {
+      return
+    }
+
+    setReflectionDraft((current) => {
+      const base =
+        current.assignmentId === myHomeworkAssignment.id ? current : hydratedReflectionDraft
+
       return {
-        ...current,
-        [assignmentId]: {
-          ...existingDraft,
-          ...nextValue,
-          dirty: true,
-          saving: false,
-          saved: false,
-          error: null,
-        },
+        ...base,
+        assignmentId: myHomeworkAssignment.id,
+        ...nextValue,
+        editing: true,
+        dirty: true,
+        saving: false,
+        saved: false,
+        error: null,
       }
     })
   }
 
-  const handleSubmitHomework = async (assignmentId: string) => {
-    if (!activeHomeworkGate) {
+  const handleEnableReflectionEditing = () => {
+    if (!myHomeworkAssignment) {
       return
     }
-    const draft = reflectionDrafts[assignmentId] ?? createReflectionDraft()
+
+    setReflectionDraft((current) => {
+      const base =
+        current.assignmentId === myHomeworkAssignment.id ? current : hydratedReflectionDraft
+
+      return {
+        ...base,
+        assignmentId: myHomeworkAssignment.id,
+        editing: true,
+        error: null,
+      }
+    })
+  }
+
+  const handleCancelReflectionEditing = () => {
+    if (!myHomeworkAssignment) {
+      return
+    }
+
+    setReflectionDraft((current) => {
+      if (serverReflectionDraft.assignmentId !== myHomeworkAssignment.id) {
+        return current
+      }
+
+      return {
+        ...serverReflectionDraft,
+        lastLocalSavedAt: current.lastLocalSavedAt,
+      }
+    })
+  }
+
+  const handleSubmitHomework = async () => {
+    if (!activeHomeworkGate || !myHomeworkAssignment) {
+      return
+    }
+    const assignmentId = myHomeworkAssignment.id
+    const draft = activeReflectionDraft
     if (draft.saving) {
       return
     }
 
-    setReflectionDrafts((current) => ({
-      ...current,
-      [assignmentId]: {
-        ...(current[assignmentId] ?? createReflectionDraft()),
+    setReflectionDraft((current) => {
+      const base = current.assignmentId === assignmentId ? current : draft
+
+      return {
+        ...base,
+        assignmentId,
         saving: true,
         error: null,
-      },
-    }))
+      }
+    })
 
     try {
       const couple = await submitHomeworkReflection({
         sessionId: activeHomeworkGate.sourceSessionId,
         assignmentId,
-        completed: draft.completed,
+        completed: true,
         reflection: draft.reflection.trim(),
       }).unwrap()
 
-      const savedReflection =
-        couple.activeHomeworkGate?.assignments
-          .find((assignment) => assignment.id === assignmentId)
-          ?.reflections.find((reflection) => reflection.userId === user?.id) ?? null
+      const savedAssignment = couple.activeHomeworkGate?.myAssignment ?? null
+      const savedSubmission = savedAssignment?.submission ?? null
+      if (!savedSubmission?.submittedAt) {
+        throw new Error('The reflection was not confirmed by the server. Please try saving again.')
+      }
+      const localSavedAt = new Date().toISOString()
 
-      setReflectionDrafts((current) => ({
-        ...current,
-        [assignmentId]: {
-          completed: savedReflection?.completed ?? draft.completed,
-          reflection: savedReflection?.reflection ?? draft.reflection,
-          dirty: false,
-          saving: false,
-          saved: true,
-          error: null,
-          lastServerSubmittedAt: savedReflection?.submittedAt ?? current[assignmentId]?.lastServerSubmittedAt ?? null,
-        },
-      }))
+      setReflectionDraft({
+        assignmentId: savedAssignment?.id ?? assignmentId,
+        completed: true,
+        reflection: savedSubmission?.reflection ?? draft.reflection.trim(),
+        editing: false,
+        dirty: false,
+        saving: false,
+        saved: true,
+        error: null,
+        lastServerSubmittedAt: savedSubmission?.submittedAt ?? null,
+        lastLocalSavedAt: savedSubmission?.submittedAt ?? localSavedAt,
+      })
     } catch (submissionError) {
-      setReflectionDrafts((current) => ({
-        ...current,
-        [assignmentId]: {
-          ...(current[assignmentId] ?? draft),
+      setReflectionDraft((current) => {
+        const base = current.assignmentId === assignmentId ? current : draft
+
+        return {
+          ...base,
+          assignmentId,
+          editing: true,
           saving: false,
           saved: false,
           error: getApiErrorMessage(submissionError as Parameters<typeof getApiErrorMessage>[0]),
-        },
-      }))
+        }
+      })
     }
   }
 
@@ -667,11 +888,13 @@ export function DashboardPage() {
                     <div className="stat-card p-5">
                       <p className="section-kicker">Homework</p>
                       <p className="mt-3 text-2xl font-semibold">
-                        {activeHomeworkGate ? 'In progress' : 'Clear'}
+                        {activeHomeworkGate ? (reflectionGateLocked ? 'In progress' : 'Ready') : 'Clear'}
                       </p>
                       <p className="mt-3 text-sm leading-7 text-[var(--muted)]">
                         {activeHomeworkGate
-                          ? 'Reflections are still required before the next session unlocks.'
+                          ? reflectionGateLocked
+                            ? 'Your reflection gate is still blocking the next session.'
+                            : 'Both reflections are saved and the next session can open.'
                           : 'No pending reflections are blocking the next session.'}
                       </p>
                     </div>
@@ -899,78 +1122,129 @@ export function DashboardPage() {
                 <p className="section-kicker">Homework gate</p>
                 <h2 className="mt-3 text-3xl font-semibold">Reflections unlock the next session</h2>
                 <p className="mt-4 max-w-3xl text-sm leading-8 text-[var(--muted)]">
-                  Each partner can complete their reflection here so the next session begins with
-                  continuity rather than confusion.
+                  Each partner saves one private reflection here. We only show whether your partner
+                  has submitted so the next session can reopen cleanly.
                 </p>
-                <div className="mt-6 grid gap-5 lg:grid-cols-2">
-                  {activeHomeworkGate.assignments.map((assignment) => {
-                    const existing = assignment.reflections.find(
-                      (reflection) => reflection.userId === user?.id,
-                    )
-                    const draft = reflectionDrafts[assignment.id] ?? createReflectionDraft(existing)
-                    const draftStatus = draft.error
-                      ? draft.error
-                      : draft.saving
-                        ? 'Saving reflection...'
-                        : draft.dirty
-                          ? 'Unsaved changes'
-                          : existing
-                            ? `Last saved ${formatRelativeDate(existing.submittedAt)}`
-                            : draft.saved && draft.lastServerSubmittedAt
-                              ? `Last saved ${formatRelativeDate(draft.lastServerSubmittedAt)}`
-                              : 'Not saved yet'
+                <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+                  {myHomeworkAssignment ? (
+                    <article className="surface-card p-6">
+                      {(() => {
+                        const lastKnownSavedAt =
+                          activeReflectionDraft.saved ? getLastKnownSavedAt(activeReflectionDraft) : null
+                        const hasLocalReflectionContent =
+                          activeReflectionDraft.completed || activeReflectionDraft.reflection.trim().length > 0
+                        const canEditSavedReflection =
+                          activeReflectionDraft.saved &&
+                          !activeReflectionDraft.dirty &&
+                          !activeReflectionDraft.editing
+                        const draftStatus = activeReflectionDraft.error
+                          ? activeReflectionDraft.error
+                          : activeReflectionDraft.saving
+                            ? 'Saving reflection...'
+                            : activeReflectionDraft.dirty
+                              ? 'Unsaved changes'
+                              : activeReflectionDraft.saved && lastKnownSavedAt
+                                ? `Last saved ${formatRelativeDate(lastKnownSavedAt)}`
+                                : hasLocalReflectionContent
+                                  ? 'Unsaved draft'
+                                : 'Not saved yet'
 
-                    return (
-                      <article key={assignment.id} className="surface-card p-6">
-                        <h3 className="text-xl font-semibold">{assignment.title}</h3>
-                        <p className="mt-3 text-sm leading-7 text-[var(--muted)]">
-                          {assignment.description}
-                        </p>
-                        <p className="mt-4 text-sm leading-7 text-[var(--text)]">
-                          Prompt: {assignment.reflectionPrompt}
-                        </p>
-                        <label className="mt-4 flex items-center gap-3 text-sm text-[var(--muted)]">
-                          <input
-                            type="checkbox"
-                            checked={draft.completed}
-                            onChange={(event) =>
-                              updateReflectionDraft(assignment.id, {
-                                completed: event.target.checked,
-                              })
-                            }
-                            className="h-4 w-4"
-                          />
-                          I completed this assignment
-                        </label>
-                        <textarea
-                          value={draft.reflection}
-                          onChange={(event) =>
-                            updateReflectionDraft(assignment.id, {
-                              reflection: event.target.value,
-                            })
-                          }
-                          rows={5}
-                          className="mt-4"
-                          placeholder="Write the reflection you want stored for this assignment."
-                        />
-                        <p className="mt-4 text-xs uppercase tracking-[0.2em] text-[var(--muted)]">
-                          {assignment.reflections.length}/{activeHomeworkGate.requiredReflections} submitted
-                          {draft.lastServerSubmittedAt ? ` - Last saved ${formatRelativeDate(draft.lastServerSubmittedAt)}` : ''}
-                        </p>
-                        <p className={`mt-3 text-sm ${draft.error ? 'text-[var(--danger)]' : 'text-[var(--muted)]'}`}>
-                          {draftStatus}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => void handleSubmitHomework(assignment.id)}
-                          disabled={draft.saving}
-                          className="btn-ghost mt-5"
-                        >
-                          {draft.saving ? 'Saving reflection...' : draft.saved && !draft.dirty ? 'Saved' : 'Save reflection'}
-                        </button>
-                      </article>
-                    )
-                  })}
+                        return (
+                          <>
+                            <h3 className="text-xl font-semibold">{myHomeworkAssignment.title}</h3>
+                            <p className="mt-3 text-sm leading-7 text-[var(--muted)]">
+                              {myHomeworkAssignment.description}
+                            </p>
+                            <p className="mt-4 text-sm leading-7 text-[var(--text)]">
+                              Prompt: {myHomeworkAssignment.reflectionPrompt}
+                            </p>
+                            <textarea
+                              value={activeReflectionDraft.reflection}
+                              onChange={(event) =>
+                                updateReflectionDraft({
+                                  reflection: event.target.value,
+                                })
+                              }
+                              rows={5}
+                              className="mt-4"
+                              placeholder="Write the reflection you want stored for this assignment."
+                              readOnly={!activeReflectionDraft.editing}
+                            />
+                            <p className="mt-4 text-xs uppercase tracking-[0.2em] text-[var(--muted)]">
+                              One reflection per partner
+                              {lastKnownSavedAt
+                                ? ` - Last saved ${formatRelativeDate(lastKnownSavedAt)}`
+                                : ''}
+                            </p>
+                            <p
+                              className={`mt-3 text-sm ${
+                                activeReflectionDraft.error ? 'text-[var(--danger)]' : 'text-[var(--muted)]'
+                              }`}
+                            >
+                              {draftStatus}
+                            </p>
+                            <div className="mt-5 flex flex-wrap items-center gap-3">
+                              {canEditSavedReflection ? (
+                                <button
+                                  type="button"
+                                  onClick={handleEnableReflectionEditing}
+                                  className="btn-secondary"
+                                >
+                                  Edit reflection
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSubmitHomework()}
+                                  disabled={activeReflectionDraft.saving || !activeReflectionDraft.reflection.trim()}
+                                  className="btn-ghost"
+                                >
+                                  {activeReflectionDraft.saving
+                                    ? 'Saving reflection...'
+                                    : activeReflectionDraft.lastServerSubmittedAt || activeReflectionDraft.lastLocalSavedAt
+                                      ? 'Save changes'
+                                      : 'Save reflection'}
+                                </button>
+                              )}
+                              {activeReflectionDraft.saved && activeReflectionDraft.editing && (
+                                <button
+                                  type="button"
+                                  onClick={handleCancelReflectionEditing}
+                                  disabled={activeReflectionDraft.saving}
+                                  className="btn-secondary"
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )
+                      })()}
+                    </article>
+                  ) : (
+                    <article className="surface-card p-6 text-sm leading-7 text-[var(--muted)]">
+                      Your reflection prompt is not available yet. Refresh the dashboard once the
+                      next homework gate is generated.
+                    </article>
+                  )}
+
+                  <aside className="surface-card p-6">
+                    <p className="section-kicker">Submission status</p>
+                    <p className="mt-3 text-2xl font-semibold">
+                      {reflectionGateLocked ? 'Waiting on both reflections' : 'Ready for the next session'}
+                    </p>
+                    <p className="mt-3 text-sm leading-7 text-[var(--muted)]">
+                      {activeHomeworkGate.partnerStatus
+                        ? activeHomeworkGate.partnerStatus.hasSubmitted
+                          ? `${activeHomeworkGate.partnerStatus.displayName} has submitted their reflection${activeHomeworkGate.partnerStatus.submittedAt ? ` ${formatRelativeDate(activeHomeworkGate.partnerStatus.submittedAt)}` : ''}.`
+                          : `${activeHomeworkGate.partnerStatus.displayName} has not submitted yet.`
+                        : 'No partner status is available for this homework gate.'}
+                    </p>
+                    <p className="mt-4 text-sm leading-7 text-[var(--muted)]">
+                      Your partner's reflection text is hidden here, but the session-opening AI will
+                      still receive both saved reflections once they are submitted.
+                    </p>
+                  </aside>
                 </div>
               </section>
             )}

@@ -111,6 +111,25 @@ const baseQueryWithClerk: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQuer
   return result
 }
 
+const getDashboardBlockerReason = (couple: CoupleSummary): string | undefined => {
+  if (!couple.partnerB?.userId) {
+    return 'Invite the second partner before opening the room.'
+  }
+
+  if (!couple.activeHomeworkGate) {
+    return undefined
+  }
+
+  const myReflectionSubmitted = Boolean(couple.activeHomeworkGate.myAssignment?.submission?.submittedAt)
+  const partnerReflectionSubmitted = couple.activeHomeworkGate.partnerStatus
+    ? couple.activeHomeworkGate.partnerStatus.hasSubmitted
+    : true
+
+  return myReflectionSubmitted && partnerReflectionSubmitted
+    ? undefined
+    : 'Both partners must submit the current homework reflection before the next session can open.'
+}
+
 export const mirrorApi = createApi({
   reducerPath: 'mirrorApi',
   baseQuery: baseQueryWithClerk,
@@ -202,6 +221,8 @@ export const mirrorApi = createApi({
             mirrorApi.util.updateQueryData('getDashboard', undefined, (draft) => {
               if (draft.couple) {
                 draft.couple = data
+                draft.blockerReason = getDashboardBlockerReason(data)
+                draft.canStartSession = !draft.blockerReason
               }
             }),
           )
