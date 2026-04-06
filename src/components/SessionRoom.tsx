@@ -17,7 +17,7 @@ interface SessionRoomProps {
   session: SessionSummary
 }
 
-type VoiceStatus = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error'
+type VoiceStatus = 'idle' | 'connecting' | 'reconnecting' | 'listening' | 'thinking' | 'speaking' | 'error'
 
 interface TranscriptEntry {
   speaker: 'user' | 'mirror'
@@ -38,6 +38,7 @@ interface InterventionAlert {
 const statusLabelMap: Record<VoiceStatus, string> = {
   idle: 'Open the room',
   connecting: 'Connecting',
+  reconnecting: 'Reconnecting...',
   listening: 'Listening',
   thinking: 'Mirror is thinking',
   speaking: 'Mirror is speaking',
@@ -48,6 +49,7 @@ const roomStatusFromVoiceStatus = (vs: VoiceStatus) => {
   switch (vs) {
     case 'idle': return 'idle' as const
     case 'connecting': return 'opening' as const
+    case 'reconnecting': return 'reconnecting' as const
     case 'listening': return 'live' as const
     case 'thinking': return 'live' as const
     case 'speaking': return 'live' as const
@@ -145,6 +147,9 @@ export function SessionRoom({ session }: SessionRoomProps) {
   const isPlayingRef = useRef(false)
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null)
   const sessionActiveRef = useRef(false)
+  const reconnectAttemptRef = useRef(0)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const latestIntervention = session.interventions.at(-1) ?? null
   const canOpenRoom = session.status !== 'completed'
@@ -180,6 +185,8 @@ export function SessionRoom({ session }: SessionRoomProps) {
   useEffect(() => {
     return () => {
       sessionActiveRef.current = false
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
+      if (pingIntervalRef.current) clearInterval(pingIntervalRef.current)
       wsRef.current?.close()
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
       scriptProcessorRef.current?.disconnect()
@@ -346,6 +353,24 @@ export function SessionRoom({ session }: SessionRoomProps) {
             }
             break
 
+          case 'session_history': {
+            const transcripts = (msg as unknown as {
+              transcripts?: Array<{ speaker: string; partnerName: string; partnerRole: string; text: string }>
+            }).transcripts
+            if (transcripts?.length) {
+              setLiveTranscripts(
+                transcripts.map((t) => ({
+                  speaker: t.speaker as 'user' | 'mirror',
+                  partnerRole: t.partnerRole,
+                  partnerName: t.partnerName,
+                  text: t.text,
+                  timestamp: new Date(),
+                })),
+              )
+            }
+            break
+          }
+
           case 'partner_joined':
             if (msg.partnerName && msg.partnerRole) {
               setConnectedPartners((prev) => {
@@ -436,6 +461,84 @@ export function SessionRoom({ session }: SessionRoomProps) {
   }, [])
 
 
+  const connectWebSocket = useCallback((isReconnect = false) => {
+    if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+      audioContextRef.current = new AudioContext()
+    }
+    if (audioContextRef.current.state === 'suspended') {
+      void audioContextRef.current.resume()
+    }
+
+    const userId = user?.id || ''
+    const wsUrl = buildVoiceWebSocketUrl(session.id, userId)
+
+    const ws = new WebSocket(wsUrl)
+    wsRef.current = ws
+    ws.binaryType = 'arraybuffer'
+
+    ws.onopen = () => {
+      console.log(`[SessionRoom] WebSocket ${isReconnect ? 're' : ''}connected`)
+      reconnectAttemptRef.current = 0
+      void startMicCapture()
+
+      // Start client-side ping interval (every 25s)
+      if (pingIntervalRef.current) clearInterval(pingIntervalRef.current)
+      pingIntervalRef.current = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }))
+        }
+      }, 25_000)
+    }
+
+    ws.onmessage = handleWsMessage
+
+    ws.onerror = (err) => {
+      console.error('[SessionRoom] WebSocket error:', err)
+    }
+
+    ws.onclose = (event) => {
+      console.log('[SessionRoom] WebSocket closed:', event.code, event.reason)
+      if (pingIntervalRef.current) {
+        clearInterval(pingIntervalRef.current)
+        pingIntervalRef.current = null
+      }
+
+      if (!sessionActiveRef.current) return
+
+      // Normal close — user intentionally left
+      if (event.code === 1000) {
+        sessionActiveRef.current = false
+        setVoiceStatus('idle')
+        stopPlayback()
+        return
+      }
+
+      // Abnormal close — attempt auto-reconnect (max 3 attempts with exponential backoff)
+      const attempt = reconnectAttemptRef.current
+      if (attempt < 3) {
+        const delay = Math.min(1000 * Math.pow(2, attempt), 8000)
+        reconnectAttemptRef.current = attempt + 1
+        console.log(`[SessionRoom] Reconnecting in ${delay}ms (attempt ${attempt + 1}/3)`)
+        setVoiceStatus('reconnecting')
+        stopPlayback()
+
+        reconnectTimerRef.current = setTimeout(() => {
+          if (sessionActiveRef.current) {
+            connectWebSocket(true)
+          }
+        }, delay)
+      } else {
+        // All reconnect attempts exhausted
+        sessionActiveRef.current = false
+        setVoiceStatus('error')
+        stopPlayback()
+        setErrorMessage(
+          event.reason || 'The voice room closed unexpectedly. Re-open the room to continue.',
+        )
+      }
+    }
+  }, [session.id, user?.id, handleWsMessage, startMicCapture, stopPlayback])
+
   const handleJoinRoom = useCallback(async () => {
     if (!canOpenRoom) return
 
@@ -449,55 +552,24 @@ export function SessionRoom({ session }: SessionRoomProps) {
     setConnectedPartners([])
     stopPlayback()
 
-    if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-      audioContextRef.current = new AudioContext()
-    }
-    if (audioContextRef.current.state === 'suspended') {
-      void audioContextRef.current.resume()
-    }
-
     sessionActiveRef.current = true
+    reconnectAttemptRef.current = 0
 
-    // Build WebSocket URL with userId for partner identification
-    const userId = user?.id || ''
-    const wsUrl = buildVoiceWebSocketUrl(session.id, userId)
-
-    const ws = new WebSocket(wsUrl)
-    wsRef.current = ws
-
-    ws.binaryType = 'arraybuffer'
-
-    ws.onopen = () => {
-      console.log('[SessionRoom] WebSocket connected')
-      void startMicCapture()
-    }
-
-    ws.onmessage = handleWsMessage
-
-    ws.onerror = (err) => {
-      console.error('[SessionRoom] WebSocket error:', err)
-      setVoiceStatus('error')
-      setErrorMessage('Voice room could not connect to the backend. Check the deployed API /api/voice path and try again.')
-    }
-
-    ws.onclose = (event) => {
-      console.log('[SessionRoom] WebSocket closed:', event.code, event.reason)
-      if (sessionActiveRef.current) {
-        sessionActiveRef.current = false
-        setVoiceStatus(event.code === 1000 ? 'idle' : 'error')
-        stopPlayback()
-        if (event.code !== 1000) {
-          setErrorMessage(
-            event.reason || 'The voice room closed unexpectedly. Re-open the room after the backend is healthy.',
-          )
-        }
-      }
-    }
-  }, [canOpenRoom, session.id, user?.id, handleWsMessage, startMicCapture, stopPlayback])
+    connectWebSocket(false)
+  }, [canOpenRoom, connectWebSocket, stopPlayback])
 
 
   const handleLeaveRoom = useCallback(() => {
     sessionActiveRef.current = false
+
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
+    if (pingIntervalRef.current) {
+      clearInterval(pingIntervalRef.current)
+      pingIntervalRef.current = null
+    }
 
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
     mediaStreamRef.current = null
