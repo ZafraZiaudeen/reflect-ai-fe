@@ -14,6 +14,7 @@ import {
   useSendWorkspaceInviteMutation,
   useSubmitHomeworkReflectionMutation,
   useUpdatePreferredModelMutation,
+  useUpdateSessionModelMutation,
 } from '../services/api/mirrorApi'
 import { setSelectedModelId } from '../slices/sessionSlice'
 import { getApiErrorMessage } from '../utils/api'
@@ -189,6 +190,7 @@ export function DashboardPage() {
   const [removePartner, removePartnerState] = useRemovePartnerMutation()
   const [leaveWorkspace, leaveWorkspaceState] = useLeaveWorkspaceMutation()
   const [updatePreferredModel, updateModelState] = useUpdatePreferredModelMutation()
+  const [updateSessionModel] = useUpdateSessionModelMutation()
   const [createSession, createSessionState] = useCreateSessionMutation()
   const [submitHomeworkReflection] = useSubmitHomeworkReflectionMutation()
 
@@ -390,6 +392,14 @@ export function DashboardPage() {
 
   const handleStartSession = async () => {
     if (resumableSession) {
+      // If the user picked a different model, update the live session before entering.
+      if (selectedModelId && selectedModelId !== resumableSession.selectedModel) {
+        try {
+          await updateSessionModel({ sessionId: resumableSession.id, modelId: selectedModelId }).unwrap()
+        } catch {
+          // Non-fatal: enter the session anyway with the old model.
+        }
+      }
       navigate(`/app/sessions/${resumableSession.id}`)
       return
     }
@@ -942,11 +952,11 @@ export function DashboardPage() {
                   <h2 className="mt-3 text-3xl font-semibold">
                     {dashboard.activeSession
                       ? `Room created by ${dashboard.couple?.partnerA.displayName || 'your partner'}`
-                      : `Waiting for ${dashboard.couple?.partnerA.displayName || 'your partner'}`}
+                      : 'Start or join a session'}
                   </h2>
 
                   {dashboard.activeSession ? (
-                    <div className="mt-8 text-center">
+                    <div className="mt-8">
                       <p className="text-sm leading-7 text-[var(--muted)]">
                         {dashboard.couple?.partnerA.displayName || 'Your partner'} has opened a session room and is waiting for you to join.
                       </p>
@@ -960,15 +970,42 @@ export function DashboardPage() {
                       </button>
                     </div>
                   ) : (
-                    <div className="mt-8 flex items-center gap-4">
-                      <span
-                        className="h-3 w-3 rounded-full bg-[var(--accent)]"
-                        style={{ animation: 'pulse 1.8s ease-in-out infinite' }}
-                      />
-                      <p className="text-sm leading-7 text-[var(--muted)]">
-                        Waiting for {dashboard.couple?.partnerA.displayName || 'the workspace owner'} to create a session room. This page updates automatically.
+                    <>
+                      <p className="mt-3 max-w-2xl text-sm leading-7 text-[var(--muted)]">
+                        You can open the next session room and your partner will be notified to join.
                       </p>
-                    </div>
+
+                      <div className="mt-8">
+                        <ModelSelector
+                          models={dashboard.models}
+                          selectedModelId={selectedModelId}
+                          onSelect={(modelId) => void handleSelectModel(modelId)}
+                        />
+                      </div>
+
+                      <div className="mt-8 flex flex-wrap items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={() => void handleStartSession()}
+                          disabled={(!dashboard.canStartSession && !resumableSession) || createSessionState.isLoading}
+                          className="btn-primary"
+                        >
+                          {createSessionState.isLoading
+                            ? 'Opening session...'
+                            : resumableSession
+                              ? 'Rejoin active session'
+                              : 'Open session room'}
+                        </button>
+                        {!dashboard.canStartSession && !resumableSession && (
+                          <p className="text-sm leading-7 text-[var(--muted)]">{dashboard.blockerReason}</p>
+                        )}
+                        {createSessionState.error && (
+                          <p className="text-sm text-[var(--danger)]">
+                            {getApiErrorMessage(createSessionState.error)}
+                          </p>
+                        )}
+                      </div>
+                    </>
                   )}
                 </>
               )}

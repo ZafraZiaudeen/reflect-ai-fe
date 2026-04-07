@@ -232,6 +232,14 @@ export const mirrorApi = createApi({
       },
       invalidatesTags: ['Dashboard', 'Session'],
     }),
+    updateSessionModel: builder.mutation<SessionSummary, { sessionId: string; modelId: string }>({
+      query: ({ sessionId, modelId }) => ({
+        url: `sessions/${sessionId}/model`,
+        method: 'PATCH',
+        body: { modelId },
+      }),
+      invalidatesTags: ['Dashboard', 'Session'],
+    }),
     appendTranscript: builder.mutation<SessionSummary, { sessionId: string; text: string; startedAtMs?: number; endedAtMs?: number; confidence?: number }>({
       query: ({ sessionId, ...body }) => ({
         url: `sessions/${sessionId}/transcripts`,
@@ -265,4 +273,5 @@ export const {
   useSendWorkspaceInviteMutation,
   useSubmitHomeworkReflectionMutation,
   useUpdatePreferredModelMutation,
+  useUpdateSessionModelMutation,
 } = mirrorApi

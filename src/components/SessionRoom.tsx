@@ -290,6 +290,7 @@ export function SessionRoom({ session }: SessionRoomProps) {
           escalationLevel?: number
           detectedPatterns?: string[]
           intervention?: InterventionAlert
+          transcript?: { speaker: string; partnerRole: string; partnerName: string; text: string; isFinal: boolean }
         }
 
         switch (msg.type) {
@@ -324,18 +325,8 @@ export function SessionRoom({ session }: SessionRoomProps) {
                 setInterimText(msg.text)
                 setInterimSpeaker(msg.partnerName || '')
               }
-            } else if (msg.speaker === 'mirror' && msg.isFinal && msg.text) {
-              setLiveTranscripts((prev) => [
-                ...prev,
-                {
-                  speaker: 'mirror',
-                  partnerRole: 'mirror',
-                  partnerName: 'Mirror',
-                  text: msg.text!,
-                  timestamp: new Date(),
-                },
-              ])
             }
+            // Mirror transcripts are now added via audio_start to stay in sync with audio
             break
 
           case 'honesty_update':
@@ -390,6 +381,18 @@ export function SessionRoom({ session }: SessionRoomProps) {
 
           case 'audio_start':
             setVoiceStatus('speaking')
+            if (msg.transcript?.speaker === 'mirror' && msg.transcript.text) {
+              setLiveTranscripts((prev) => [
+                ...prev,
+                {
+                  speaker: 'mirror' as const,
+                  partnerRole: 'mirror',
+                  partnerName: 'Mirror',
+                  text: msg.transcript!.text,
+                  timestamp: new Date(),
+                },
+              ])
+            }
             break
 
           case 'response_end':
